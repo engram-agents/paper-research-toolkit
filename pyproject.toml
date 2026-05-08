@@ -29,6 +29,12 @@ dev = [
     "pytest >= 7.4",
     "pytest-cov >= 4.1",
 ]
+embed = [
+    # In-process embedding for `bib-snowball --topic`. Heavy (~200MB with
+    # torch); only needed when no external embed daemon is reachable.
+    # Users with a daemon should set BIBTOOLKIT_EMBED_URL and skip this.
+    "sentence-transformers >= 2.2",
+]
 
 [project.scripts]
 bib-snowball = "bibtoolkit.snowball:main"

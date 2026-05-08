@@ -5,9 +5,23 @@ papers-that-cite-them) and returns ranked candidates.
 
 Usage:
     bib-snowball [seeds...] [--depth N] [--direction D] [--limit K]
-                 [--top N] [--exclude EXISTING.bib] [--json | --markdown]
+                 [--top N] [--exclude EXISTING.bib]
+                 [--topic STR | --topic-file PATH] [--embed-endpoint URL]
+                 [--no-embed] [--json]
 
 Where each seed is an arxiv ID, DOI, or OpenAlex Work ID.
+
+Scoring:
+    Without --topic:   log(cites + 5) * conn^1.5 / hop
+    With --topic:      relevance^2 * log(cites + 5) * conn^1.5 / hop
+
+The +5 cite-smoothing constant gives fresh papers (0 citations) a
+non-zero baseline; under the previous +1 they zeroed out entirely
+(log(1) = 0) regardless of how connected or close-hop they were.
+
+The relevance^2 exponent makes topic-similarity dominate ranking when
+a topic is specified; popularity becomes a tie-breaker among on-topic
+candidates rather than the primary axis.
 """
 
 import argparse
@@ -16,33 +30,54 @@ import math
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Optional
 
-from . import _bibtex, _openalex
+from . import _bibtex, _embed, _openalex
+
+
+CITE_SMOOTHING = 5  # log(cites + CITE_SMOOTHING); was 1 (zeroed fresh papers)
+RELEVANCE_EXPONENT = 2.0  # raise relevance to this power in the combined score
 
 
 def snowball(seeds: list[str],
              depth: int = 1,
              direction: str = "both",
-             limit_per_hop: int = 50) -> list[dict]:
+             limit_per_hop: int = 50,
+             topic: Optional[str] = None,
+             embedder: Optional[_embed.Embedder] = None) -> list[dict]:
     """Run a snowball traversal from one or more seeds.
 
     Returns: list of candidate dicts. Each candidate carries:
         openalex_id, title, year, authors, cited_by_count, doi, arxiv_id,
-        hop_distance, connection_count (how many seeds reach it),
-        score (combined relevance metric).
+        abstract, hop_distance, connection_count (how many seeds reach it),
+        relevance (cosine sim to topic, 0.0 if no topic), score.
 
     Algorithm:
         1. Resolve each seed to an OpenAlex Work; store seeds in a set.
         2. BFS up to `depth` hops, tracking per-paper hop_distance (min)
            and connection_count (how many distinct seeds reached it).
         3. Drop candidates that are themselves seeds.
-        4. Score = log(cited_by_count + 1) * connection_count^1.5 / hop_distance.
-        5. Return all candidates (caller can take top N).
+        4. If `topic` is set, embed (title + abstract) for every candidate
+           and compute cosine similarity to the topic embedding.
+        5. Score = relevance^2 * log(cites + 5) * conn^1.5 / hop
+                   (relevance term defaults to 1.0 when no topic).
+        6. Return all candidates sorted by score descending.
 
     direction:
         'backward' — only traverse references (papers the seed cites)
         'forward'  — only traverse citations (papers that cite the seed)
         'both'     — union (default)
+
+    topic:
+        If set, candidates are scored by similarity to this string.
+        Requires either an HTTP embed endpoint (BIBTOOLKIT_EMBED_URL or
+        passed via embedder) OR sentence-transformers installed locally.
+        If no backend is available and topic is set, the function raises
+        _embed.EmbedError — caller can choose to fall back to topic=None.
+
+    embedder:
+        Optional pre-configured Embedder instance. If None and topic is
+        set, a default Embedder() is constructed (auto-detects backend).
     """
     if depth < 1:
         raise ValueError("depth must be >= 1")
@@ -163,22 +198,52 @@ def snowball(seeds: list[str],
             deduped.append(pair)
         frontier = deduped
 
-    # Stage 3: build output list.
-    results = []
+    # Stage 3: build candidate list (without scores yet — relevance pass
+    # may run next, and we want to embed all candidates in one batch).
+    raw = []
     for work_id, cand in candidates.items():
         summary = cand.get("summary")
         if not summary or not summary.get("title"):
             continue  # Drop entries without metadata (failed fetches)
-        hop = cand["hop_distance"]
-        conn = len(cand["connection_seeds"])
-        cites = summary.get("cited_by_count") or 0
-        score = math.log(cites + 1) * (conn ** 1.5) / max(hop, 1)
-        results.append({
+        raw.append({
             **summary,
-            "hop_distance": hop,
-            "connection_count": conn,
-            "score": round(score, 3),
+            "hop_distance": cand["hop_distance"],
+            "connection_count": len(cand["connection_seeds"]),
+            "relevance": 0.0,  # populated in stage 4 if topic is set
         })
+
+    # Stage 4: relevance scoring (optional, only when topic is provided).
+    if topic and raw:
+        if embedder is None:
+            embedder = _embed.Embedder()
+        # Embed the topic + every candidate's (title + abstract) in one
+        # batch to amortize HTTP / model setup overhead.
+        candidate_texts = [
+            (r.get("title") or "") + ". " + (r.get("abstract") or "")
+            for r in raw
+        ]
+        all_texts = [topic] + candidate_texts
+        vectors = embedder.embed(all_texts)
+        topic_vec = vectors[0]
+        for r, vec in zip(raw, vectors[1:]):
+            r["relevance"] = round(_embed.cosine_sim(topic_vec, vec), 4)
+
+    # Stage 5: combined score and sort.
+    results = []
+    for r in raw:
+        hop = r["hop_distance"]
+        conn = r["connection_count"]
+        cites = r.get("cited_by_count") or 0
+        # +CITE_SMOOTHING (5) so 0-cite papers don't zero out.
+        popularity = math.log(cites + CITE_SMOOTHING) * (conn ** 1.5) / max(hop, 1)
+        if topic:
+            # relevance^EXP * popularity. Raising relevance to a >1 power
+            # makes on-topic candidates dominate; popularity tie-breaks.
+            score = (max(r["relevance"], 0.0) ** RELEVANCE_EXPONENT) * popularity
+        else:
+            score = popularity
+        r["score"] = round(score, 3)
+        results.append(r)
     results.sort(key=lambda r: r["score"], reverse=True)
     return results
 
@@ -221,25 +286,41 @@ def _suggested_bibkey(summary: dict) -> str:
 # ── CLI rendering ─────────────────────────────────────────────────────────
 
 
-def render_markdown(results: list[dict], top: int) -> str:
+def render_markdown(results: list[dict], top: int, with_relevance: bool = False) -> str:
     if not results:
         return "_No candidates found._\n"
     lines = [
         f"# Snowball candidates (top {min(top, len(results))} of {len(results)})",
         "",
-        "| # | hop | conn | year | cites | title | bibkey | url |",
-        "|---|---:|---:|---:|---:|---|---|---|",
     ]
+    if with_relevance:
+        lines += [
+            "| # | hop | conn | year | cites | rel | score | title | bibkey | url |",
+            "|---|---:|---:|---:|---:|---:|---:|---|---|---|",
+        ]
+    else:
+        lines += [
+            "| # | hop | conn | year | cites | score | title | bibkey | url |",
+            "|---|---:|---:|---:|---:|---:|---|---|---|",
+        ]
     for i, r in enumerate(results[:top], 1):
         title = (r.get("title") or "")[:80].replace("|", "\\|")
         bibkey = _suggested_bibkey(r)
         url = r.get("landing_page") or r.get("openalex_url") or ""
         year = r.get("year") or ""
-        lines.append(
-            f"| {i} | {r['hop_distance']} | {r['connection_count']} | "
-            f"{year} | {r.get('cited_by_count', 0)} | {title} | "
-            f"`{bibkey}` | {url} |"
-        )
+        if with_relevance:
+            lines.append(
+                f"| {i} | {r['hop_distance']} | {r['connection_count']} | "
+                f"{year} | {r.get('cited_by_count', 0)} | "
+                f"{r.get('relevance', 0.0):.3f} | {r.get('score', 0.0):.2f} | "
+                f"{title} | `{bibkey}` | {url} |"
+            )
+        else:
+            lines.append(
+                f"| {i} | {r['hop_distance']} | {r['connection_count']} | "
+                f"{year} | {r.get('cited_by_count', 0)} | "
+                f"{r.get('score', 0.0):.2f} | {title} | `{bibkey}` | {url} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -283,10 +364,67 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to existing .bib; drops candidates whose suggested key is already present.",
     )
     parser.add_argument(
+        "--topic", type=str, default=None,
+        help="Claim/keyword string; ranks candidates by cosine similarity "
+             "to this topic. Requires an embedding backend "
+             "(BIBTOOLKIT_EMBED_URL or sentence-transformers).",
+    )
+    parser.add_argument(
+        "--topic-file", type=Path, default=None,
+        help="Read --topic from a file (use for multi-line claims).",
+    )
+    parser.add_argument(
+        "--embed-endpoint", type=str, default=None,
+        help="HTTP URL of an embedding service speaking the toolkit "
+             "protocol (POST {texts:[...]} → {embeddings:[[...]]}). "
+             "Falls back to $BIBTOOLKIT_EMBED_URL if unset.",
+    )
+    parser.add_argument(
+        "--no-embed", action="store_true",
+        help="Disable embedding even if --topic is set (returns to "
+             "popularity-only scoring; useful for regression sanity).",
+    )
+    parser.add_argument(
         "--json", action="store_true",
         help="Emit JSON instead of markdown.",
     )
     args = parser.parse_args(argv)
+
+    # Resolve topic text from --topic-file if set.
+    topic_text: Optional[str] = args.topic
+    if args.topic_file:
+        if topic_text:
+            print(
+                "ERROR: pass --topic OR --topic-file, not both.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            topic_text = args.topic_file.read_text().strip()
+        except OSError as e:
+            print(f"ERROR: cannot read --topic-file: {e}", file=sys.stderr)
+            return 2
+
+    if args.no_embed:
+        topic_text = None  # disable relevance ranking
+
+    embedder: Optional[_embed.Embedder] = None
+    if topic_text:
+        embedder = _embed.Embedder(endpoint=args.embed_endpoint)
+        if not embedder.available:
+            print(
+                "ERROR: --topic given but no embedding backend available. "
+                "Either set --embed-endpoint / $BIBTOOLKIT_EMBED_URL to a "
+                "running embedding service, OR install with "
+                "`pip install sentence-transformers` for in-process mode, "
+                "OR drop --topic for popularity-only ranking.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"[bib-snowball] embedding mode: {embedder.mode}",
+            file=sys.stderr,
+        )
 
     try:
         results = snowball(
@@ -294,9 +432,14 @@ def main(argv: list[str] | None = None) -> int:
             depth=args.depth,
             direction=args.direction,
             limit_per_hop=args.limit_per_hop,
+            topic=topic_text,
+            embedder=embedder,
         )
     except _openalex.OpenAlexError as e:
         print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    except _embed.EmbedError as e:
+        print(f"ERROR (embedding): {e}", file=sys.stderr)
         return 2
 
     if args.exclude:
@@ -311,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(render_json(results, args.top))
     else:
-        print(render_markdown(results, args.top))
+        print(render_markdown(results, args.top, with_relevance=bool(topic_text)))
     return 0
 
 
