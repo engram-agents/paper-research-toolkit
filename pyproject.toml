@@ -39,6 +39,7 @@ embed = [
 [project.scripts]
 bib-snowball = "bibtoolkit.snowball:main"
 bib-add = "bibtoolkit.add:main"
+bib-daemon = "bibtoolkit.daemon:main"
 
 [tool.setuptools.packages.find]
 include = ["bibtoolkit*"]
