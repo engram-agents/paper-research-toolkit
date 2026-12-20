@@ -180,7 +180,7 @@ def test_two_bibkeys_of_one_work_under_one_evidence_id_keep_both_pairs(tmp_path)
     assert _n_linked(db) == n
 
 
-def test_row_naming_a_bibkey_that_no_longer_cites_the_work_falls_back_to_citing_keys(tmp_path):
+def test_row_naming_a_bibkey_that_no_longer_cites_the_work_renders_nothing(tmp_path):
     db = str(tmp_path / "i.db")
     conn = store.connect(db)
     wid = store.upsert_work(conn, {"doi": "10.1/x", "title": "T", "authors": [], "year": "2020",
@@ -191,7 +191,7 @@ def test_row_naming_a_bibkey_that_no_longer_cites_the_work_falls_back_to_citing_
                                           "url": "http://x/u", "title": "own title"})
     conn.commit()
     conn.close()
-    assert _rendered_rows(db, tmp_path) == [("ref_1", "k1", "http://x/u", "own title")]
+    assert _rendered_rows(db, tmp_path) == []  # round 7: no phantom row under k1
 
 
 def test_tab_and_newline_in_url_or_title_become_single_spaces(tmp_path):

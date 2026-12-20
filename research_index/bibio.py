@@ -90,6 +90,20 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
     if bad:
         raise ImportRefused("manifest rows whose bibkey is not in the bib (import refused, "
                             "nothing written): " + "; ".join(bad))
+    seen_rows, conflicts = {}, []
+    for _, r in rows:
+        if not r[0]:
+            continue
+        if seen_rows.setdefault((r[0], r[1]), (r[2], r[3])) != (r[2], r[3]):
+            pair = (r[0], r[1])
+            if pair not in conflicts:
+                conflicts.append(pair)
+    if conflicts:
+        raise ImportRefused("manifest rows repeat an (evidence_id, bibkey) pair with a "
+                            "different url or title (import refused, nothing written): "
+                            + ", ".join(f"({e!r}, {b!r})" for e, b in conflicts))
+    first_of = {}  # identical duplicate rows count once
+    rows = [(n, r) for n, r in rows if not r[0] or first_of.setdefault((r[0], r[1]), n) == n]
     warnings, work_of = [], {}
     prior = current_citations(conn, project)
     try:
@@ -209,11 +223,10 @@ def _rows_for(conn, wid: int, ref: str, state: dict,
     if per_key is None:
         w = conn.execute("SELECT url, title FROM works WHERE work_id=?", (wid,)).fetchone()
         return {(ref, key, _one_line(w[0]), _one_line(w[1])) for key in by_work[wid]}
-    rows = set()
-    for bk, (url, title) in per_key.items():
-        for key in ([bk] if bk in by_work[wid] else by_work[wid]):
-            rows.add((ref, key, _one_line(url), _one_line(title)))
-    return rows
+    # a row is a statement about ONE (evidence_id, bibkey) pair: a row whose bibkey no longer
+    # cites this work renders nothing (re-importing the manifest relinks it to the new work)
+    return {(ref, bk, _one_line(url), _one_line(title))
+            for bk, (url, title) in per_key.items() if bk in by_work[wid]}
 
 
 def manifest_rows(conn, project: str) -> list[tuple[str, str, str, str]]:
@@ -225,14 +238,16 @@ def manifest_rows(conn, project: str) -> list[tuple[str, str, str, str]]:
     (`ri link`, or written before rows carried data) takes the work's url and title from
     the works table, one row per citing bibkey. When one evidence id is linked to the work
     under several bibkeys, the latest event of each bibkey counts, so no (evidence_id,
-    bibkey) pair is lost; an event without row data ends them all.
+    bibkey) pair is lost; an event without row data ends them all. A row-data event whose
+    bibkey no longer cites the work renders nothing, so no (evidence_id, bibkey) pair is
+    ever emitted twice. Sorted on the whole row, so the output is byte-deterministic.
     """
     by_work = _keys_by_work(current_citations(conn, project))
     state = linked_state(conn, project)
     rows = set()
     for ref, wid in state:
         rows |= _rows_for(conn, wid, ref, state, by_work)
-    return sorted(rows, key=lambda t: (t[1], t[0]))
+    return sorted(rows, key=lambda t: (t[1], t[0], t[2], t[3]))
 
 
 def render_manifest(conn, project: str) -> str:
