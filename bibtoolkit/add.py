@@ -136,6 +136,9 @@ def add_paper(seed: str,
             work = _openalex.fetch_work(seed)
         except _openalex.OpenAlexError as e:
             return {"status": "error", "error": str(e)}
+        if not _openalex.has_string_id(work):
+            return {"status": "error",
+                    "error": f"OpenAlex returned a work without an id for {seed!r}"}
         summary = _openalex.work_summary(work)
         bibkey = bibkey_override or suggest_bibkey(
             arxiv_id=summary.get("arxiv_id", ""),

@@ -150,7 +150,8 @@ def test_cited_by_and_batch_survive_null_response_parts(monkeypatch):
 
 def test_batch_drops_works_without_string_id(monkeypatch):
     monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: {
-        "results": [None, {"id": None}, {"title": "x"}, {"id": "https://openalex.org/W9"}]})
+        "results": [None, {"id": None}, {"title": "x"}, {"id": 3},
+                    {"id": "https://openalex.org/W9"}]})
     assert _openalex.fetch_works_batch(["W9"]) == [{"id": "https://openalex.org/W9"}]
 
 
@@ -178,6 +179,22 @@ def test_cited_by_skips_works_without_string_id(monkeypatch):
     out = list(_openalex.cited_by("W1", max_results=10))
     assert [o["title"] for o in out] == ["Good"]
     assert out[0]["openalex_url"] == "https://openalex.org/W9"
+
+
+def test_cited_by_idless_works_count_toward_max_results(monkeypatch):
+    page = {"results": [{"title": "n1"}, {"id": None}, {"id": "https://openalex.org/W1"},
+                        {"id": "https://openalex.org/W2"}],
+            "meta": {"next_cursor": "more"}}
+    calls = []
+
+    def fake(*a, **k):
+        calls.append((a, k))
+        return page
+
+    monkeypatch.setattr(_openalex, "_get_json", fake)
+    out = list(_openalex.cited_by("W1", max_results=3))
+    assert [o["openalex_id"] for o in out] == ["W1"]
+    assert len(calls) == 1
 
 
 # ---- bool is not an int here ----
