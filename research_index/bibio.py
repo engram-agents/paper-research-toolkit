@@ -75,7 +75,7 @@ def read_manifest(text: str) -> list[tuple[int, list[str]]]:
 def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                by: str, run: str) -> dict:
     """Import entries (and manifest links) in ONE transaction. Raises on any refusal."""
-    entries, skipped, unclosed, paren = _bibtex.scan_bib_report(bib_text)
+    entries, skipped, unclosed, paren, nokey = _bibtex.scan_bib_report(bib_text)
     if skipped:
         found = " and ".join(f"{n} @{k}" for k, n in sorted(skipped.items()))
         raise ImportRefused(f"the file holds {found} entries, which `ri` does not model: their "
@@ -97,6 +97,18 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
         raise ImportRefused("a field value is a # concatenation that starts with a braced or "
                             "quoted part, which cannot be kept (import refused, nothing "
                             "written): " + "; ".join(cat))
+    if nokey:
+        raise ImportRefused("an entry has no key or no fields, so it cannot be read (import "
+                            "refused, nothing written): " + "; ".join(nokey))
+    lost = [f"{e.key!r}: {t!r}" for e in entries for t in e.unread]
+    if lost:
+        raise ImportRefused("an entry holds text that is not part of a field (a name with no "
+                            "`=`, text after a value), which would be lost from the exported bib "
+                            "(import refused, nothing written): " + "; ".join(lost))
+    repeats = [f"{e.key!r} field {f!r}" for e in entries for f in sorted(e.repeated)]
+    if repeats:
+        raise ImportRefused("a field is written more than once in an entry, and only the last "
+                            "one is kept (import refused, nothing written): " + "; ".join(repeats))
     rows = read_manifest(manifest_text) if manifest_text is not None else []
     seen_keys, dup_keys = set(), []
     for e in entries:
