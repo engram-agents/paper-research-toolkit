@@ -94,6 +94,8 @@ ri manifest --project paper-a --out refs.tsv
 ri stats
 ```
 
+A `linked` event with no project is about the paper itself, so it appears in the manifest of every project that cites that paper. "Append-only" means no `ri` code path updates or deletes events and the schema refuses UPDATE and DELETE; it is not a defence against someone writing to the SQLite file directly. The `url`, `doi` and `eprint` fields are written verbatim, braces included, because BibTeX styles typeset them verbatim.
+
 Every command takes `--json` and `--db PATH`. The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id.
 
 Storage: one SQLite file at `$RESEARCH_INDEX_HOME/index.db` (default `~/.research-index/index.db`). The data never lives in this repository.

@@ -66,6 +66,10 @@ def cmd_cite(args, conn):
     key, entry = bibio.entry_from_work(conn, wid, args.bibkey or "")
     if not key:
         raise CliError("cannot derive a bibkey for this work; pass --bibkey")
+    holder = bibio.current_citations(conn, args.project).get(key)
+    if holder and holder[0] != wid:
+        raise CliError(f"bibkey {key!r} in project {args.project!r} is already cited by "
+                       f"work {holder[0]}; work {wid} cannot take it")
     _emit(args, conn, wid, "cited", {"project": args.project, "bibkey": key, **entry})
     conn.commit()
     _out(args, {"work_id": wid, "bibkey": key}, f"cited {wid} as {key}")

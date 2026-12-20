@@ -1,12 +1,14 @@
 """Alias normalisation. One paper can carry several ids; they must land on one work."""
 
 import re
+from urllib.parse import urlsplit
 
 SCHEMES = ("doi", "arxiv", "openalex", "url")
 
 _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
-_ARXIV_ID = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?(?![\d])")
-_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
+_ARXIV_ID = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)")
+_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
+                        re.IGNORECASE)
 _ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$", re.IGNORECASE)
 _OPENALEX = re.compile(r"(?:^|openalex\.org/)(W\d+)\s*$")
 
@@ -17,7 +19,8 @@ def normalize(scheme: str, value: str) -> str:
     if not v:
         return ""
     if scheme == "doi":
-        return _DOI_PREFIX.sub("", v).strip().lower()
+        d = _DOI_PREFIX.sub("", v).strip().lower()
+        return d if d.startswith("10.") and "/" in d else ""
     if scheme == "arxiv":
         m = _ARXIV_URL.search(v) or _ARXIV_ID.search(v)
         return m.group(1) if m else ""
@@ -25,6 +28,9 @@ def normalize(scheme: str, value: str) -> str:
         m = _OPENALEX.search(v)
         return m.group(1) if m else ""
     if scheme == "url":
+        # a bare site root names a site, not a paper: no alias
+        if not urlsplit(v).path.strip("/"):
+            return ""
         return v.rstrip("/")
     raise ValueError(f"unknown alias scheme: {scheme!r}")
 

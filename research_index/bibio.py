@@ -63,7 +63,15 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
     """Import entries (and manifest links) in ONE transaction. Raises on any refusal."""
     entries = _bibtex.parse_bib(bib_text)
     rows = read_manifest(manifest_text) if manifest_text is not None else []
-    keys = {e.key for e in entries}
+    seen_keys, dup_keys = set(), []
+    for e in entries:
+        if e.key in seen_keys and e.key not in dup_keys:
+            dup_keys.append(e.key)
+        seen_keys.add(e.key)
+    if dup_keys:
+        raise ImportRefused("bibkey appears more than once in the file (import refused, "
+                            "nothing written): " + ", ".join(repr(k) for k in dup_keys))
+    keys = seen_keys
     bad = [f"line {n}: {r[1] if len(r) > 1 else '(no bibkey column)'!r}"
            for n, r in rows if len(r) < 2 or r[1] not in keys]
     if bad:
@@ -74,10 +82,12 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
     try:
         for e in entries:
             rec = record_from_entry(e)
+            if rec.get("doi") and not identity.normalize("doi", rec["doi"]):
+                warnings.append(f"bibkey {e.key!r}: doi {rec['doi']!r} is not a DOI; ignored")
             into = None
-            if not any(conn.execute("SELECT 1 FROM aliases WHERE scheme=? AND value=?", a).fetchone()
-                       for a in identity.aliases_of_record(rec)):
-                # no resolvable alias: a re-import finds its work through the earlier citation
+            if not identity.aliases_of_record(rec):
+                # a record with NO alias at all: a re-import finds its work through the
+                # earlier citation. A record with any alias goes through the identity rule.
                 into = prior[e.key][0] if e.key in prior else None
             wid = store.upsert_work(conn, rec, into=into)
             for k, w in work_of.items():
@@ -85,6 +95,8 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                     warnings.append(f"bibkeys {k!r} and {e.key!r} resolve to the same work {wid}")
             work_of[e.key] = wid
             before = prior.get(e.key)
+            if before and before[0] != wid:
+                warnings.append(f"bibkey {e.key!r} moved from work {before[0]} to work {wid}")
             if before and before[0] == wid:
                 if before[1]["entry_type"] == e.entry_type and before[1]["fields"] == e.fields:
                     continue  # unchanged since the last import: write nothing
