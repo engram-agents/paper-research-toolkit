@@ -53,9 +53,15 @@ def record_from_entry(entry: _bibtex.BibEntry) -> dict:
 
 
 def read_manifest(text: str) -> list[tuple[int, list[str]]]:
-    """Return (line_number, [evidence_id, bibkey, url, title]) rows; header optional."""
+    """Return (line_number, [evidence_id, bibkey, url, title]) rows; header optional.
+
+    A row with only the first two columns is padded with an empty url and title.
+    """
     rows = []
-    for n, line in enumerate(text.splitlines(), 1):
+    # one line is one `\n`-terminated line (not str.splitlines(), which also splits on
+    # U+2028, U+2029, U+0085, form feed and others); one trailing `\r` is stripped.
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line[:-1] if line.endswith("\r") else line
         if not line.strip():
             continue
         if n == 1 and line.split("\t")[:2] == ["evidence_id", "bibkey"]:
@@ -63,17 +69,6 @@ def read_manifest(text: str) -> list[tuple[int, list[str]]]:
         cols = line.split("\t")
         rows.append((n, (cols + ["", "", "", ""])[:4] if len(cols) >= 2 else cols))
     return rows
-
-
-def _already_linked(conn, work_id: int, link: dict) -> bool:
-    """True when a `linked` event with the same project, refs, bibkey, url and title exists."""
-    keys = ("project", "refs", "bibkey", "url", "title")
-    for (raw,) in conn.execute("SELECT data_json FROM events WHERE work_id=? AND kind='linked'",
-                               (work_id,)):
-        d = json.loads(raw)
-        if all(d.get(k) == link[k] for k in keys):
-            return True
-    return False
 
 
 def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
@@ -114,7 +109,10 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
             work_of[e.key] = wid
             before = prior.get(e.key)
             if before and before[0] != wid:
-                warnings.append(f"bibkey {e.key!r} moved from work {before[0]} to work {wid}")
+                warnings.append(
+                    f"bibkey {e.key!r} moved from work {before[0]} to work {wid}; evidence "
+                    f"links made for work {before[0]} stay on it until the manifest is "
+                    f"re-imported")
             if before and before[0] == wid:
                 if before[1]["entry_type"] == e.entry_type and before[1]["fields"] == e.fields:
                     continue  # unchanged since the last import: write nothing
@@ -124,10 +122,18 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
             store.add_event(conn, wid, "cited", {"project": project, "bibkey": e.key,
                                                  "entry_type": e.entry_type,
                                                  "fields": e.fields}, by, run)
+        state = linked_state(conn, project)
+        cited_by_work = _keys_by_work(current_citations(conn, project))
         for _, r in rows:
+            if not r[0]:
+                continue
             link = {"project": project, "refs": [r[0]], "bibkey": r[1], "url": r[2], "title": r[3]}
-            if r[0] and not _already_linked(conn, work_of[r[1]], link):
-                store.add_event(conn, work_of[r[1]], "linked", link, by, run)
+            wid = work_of[r[1]]
+            want = (r[0], r[1], _one_line(r[2]), _one_line(r[3]))
+            if want in _rows_for(conn, wid, r[0], state, cited_by_work):
+                continue  # the effective state already equals the row: write nothing
+            store.add_event(conn, wid, "linked", link, by, run)
+            _fold_linked(state, wid, link, project)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -160,44 +166,72 @@ def _one_line(text: str) -> str:
     return re.sub(r"[\t\r\n]", " ", text or "")
 
 
-def manifest_rows(conn, project: str) -> list[tuple[str, str, str, str]]:
-    """(evidence_id, bibkey, url, title) rows, plain text, for the project's cited works.
-
-    Per (evidence_id, work) the LATEST `linked` event decides. A row written by
-    `import-bib` carries its own bibkey, url and title and is emitted verbatim; an event
-    without row data (`ri link`, or written before rows carried data) takes the work's
-    url and title from the works table, one row per citing bibkey. When one evidence id
-    is linked to the work under several bibkeys, the latest event of each bibkey counts,
-    so no (evidence_id, bibkey) pair is lost; an event without a bibkey ends them all.
-    """
-    cites = current_citations(conn, project)
+def _keys_by_work(cites: dict[str, tuple[int, dict]]) -> dict[int, list[str]]:
     by_work: dict[int, list[str]] = {}
     for key, (wid, _) in cites.items():
         by_work.setdefault(wid, []).append(key)
-    # (ref, work) -> None (latest event has no row data) | {bibkey-or-None: (url, title)}
-    state: dict[tuple[str, int], dict | None] = {}
+    return by_work
+
+
+def _fold_linked(state: dict, wid: int, d: dict, project: str) -> None:
+    """Apply one `linked` event to `state`. THE rule for what the latest event means.
+
+    state maps (evidence_id, work) to None (the latest event has no row data) or to
+    {bibkey-or-None: (url, title)}, the latest event of each bibkey. An event without row
+    data supersedes every bibkey of that (evidence_id, work).
+    """
+    if d.get("project") not in (None, "", project):
+        return
+    for ref in d.get("refs", []):
+        if "url" not in d and "title" not in d:
+            state[(ref, wid)] = None
+            continue
+        cur = state.get((ref, wid)) or {}
+        cur[d.get("bibkey")] = (d.get("url", ""), d.get("title", ""))
+        state[(ref, wid)] = cur
+
+
+def linked_state(conn, project: str) -> dict:
+    """The effective `linked` state of a project, folded from the events in order."""
+    state: dict = {}
     for wid, raw in conn.execute("SELECT work_id, data_json FROM events WHERE kind='linked' "
                                  "ORDER BY event_id"):
-        d = json.loads(raw)
-        if wid not in by_work or d.get("project") not in (None, "", project):
-            continue
-        for ref in d.get("refs", []):
-            if "url" not in d and "title" not in d:
-                state[(ref, wid)] = None
-                continue
-            cur = state.get((ref, wid)) or {}
-            cur[d.get("bibkey")] = (d.get("url", ""), d.get("title", ""))
-            state[(ref, wid)] = cur
+        _fold_linked(state, wid, json.loads(raw), project)
+    return state
+
+
+def _rows_for(conn, wid: int, ref: str, state: dict,
+              by_work: dict[int, list[str]]) -> set[tuple[str, str, str, str]]:
+    """The manifest rows (evidence_id, bibkey, url, title) one (evidence_id, work) renders as."""
+    if wid not in by_work or (ref, wid) not in state:
+        return set()
+    per_key = state[(ref, wid)]
+    if per_key is None:
+        w = conn.execute("SELECT url, title FROM works WHERE work_id=?", (wid,)).fetchone()
+        return {(ref, key, _one_line(w[0]), _one_line(w[1])) for key in by_work[wid]}
     rows = set()
-    for (ref, wid), per_key in state.items():
-        if per_key is None:
-            w = conn.execute("SELECT url, title FROM works WHERE work_id=?", (wid,)).fetchone()
-            for key in by_work[wid]:
-                rows.add((ref, key, _one_line(w[0]), _one_line(w[1])))
-            continue
-        for bk, (url, title) in per_key.items():
-            for key in ([bk] if bk in by_work[wid] else by_work[wid]):
-                rows.add((ref, key, _one_line(url), _one_line(title)))
+    for bk, (url, title) in per_key.items():
+        for key in ([bk] if bk in by_work[wid] else by_work[wid]):
+            rows.add((ref, key, _one_line(url), _one_line(title)))
+    return rows
+
+
+def manifest_rows(conn, project: str) -> list[tuple[str, str, str, str]]:
+    """(evidence_id, bibkey, url, title) rows, plain text, for the project's cited works.
+
+    Per (evidence_id, work) the LATEST `linked` event decides (`_fold_linked`, the same
+    state `import_bib` compares a row against). A row written by `import-bib` carries its
+    own bibkey, url and title and is emitted verbatim; an event without row data
+    (`ri link`, or written before rows carried data) takes the work's url and title from
+    the works table, one row per citing bibkey. When one evidence id is linked to the work
+    under several bibkeys, the latest event of each bibkey counts, so no (evidence_id,
+    bibkey) pair is lost; an event without row data ends them all.
+    """
+    by_work = _keys_by_work(current_citations(conn, project))
+    state = linked_state(conn, project)
+    rows = set()
+    for ref, wid in state:
+        rows |= _rows_for(conn, wid, ref, state, by_work)
     return sorted(rows, key=lambda t: (t[1], t[0]))
 
 
