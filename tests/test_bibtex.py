@@ -169,3 +169,15 @@ def test_append_partial_dedup():
         assert text.count("@misc{existing,") == 1
         assert text.count("@misc{new1,") == 1
         assert text.count("@misc{new2,") == 1
+
+
+def test_render_entry_escape_false_writes_values_verbatim():
+    """escape=False keeps source-form values as stored; the default still escapes."""
+    e = _bibtex.BibEntry(entry_type="misc", key="k",
+                         fields={"title": r"R\&D {{BERT}}", "note": "ev_test_1"})
+    verbatim = _bibtex.render_entry(e, escape=False)
+    assert r"{R\&D {{BERT}}}" in verbatim
+    assert "{ev_test_1}" in verbatim
+    escaped = _bibtex.render_entry(e)
+    assert r"ev\_test\_1" in escaped
+    assert escaped == _bibtex.render_entry(e, escape=True)

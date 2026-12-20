@@ -180,8 +180,13 @@ _FIELD_ORDER = [
 ]
 
 
-def render_entry(entry: BibEntry, indent: str = "  ") -> str:
-    """Render a BibEntry to canonical multi-line form."""
+def render_entry(entry: BibEntry, indent: str = "  ", *, escape: bool = True) -> str:
+    """Render a BibEntry to canonical multi-line form.
+
+    With `escape=False` the field values are written exactly as stored (they are
+    already in BibTeX source form, e.g. as `parse_bib` returns them).
+    """
+    esc = _escape if escape else (lambda v: v)
     lines = [f"@{entry.entry_type}{{{entry.key},"]
     # Width-padded field names for visual alignment.
     field_width = max(
@@ -193,14 +198,14 @@ def render_entry(entry: BibEntry, indent: str = "  ") -> str:
     for fname in _FIELD_ORDER:
         if fname in entry.fields and entry.fields[fname]:
             seen.add(fname)
-            value = _escape(entry.fields[fname])
+            value = esc(entry.fields[fname])
             padded = fname.ljust(field_width)
             lines.append(f"{indent}{padded} = {{{value}}},")
     # Emit any extra fields not in the canonical order, in insertion order.
     for fname, fvalue in entry.fields.items():
         if fname in seen or not fvalue:
             continue
-        value = _escape(fvalue)
+        value = esc(fvalue)
         padded = fname.ljust(field_width)
         lines.append(f"{indent}{padded} = {{{value}}},")
     lines.append("}")

@@ -48,6 +48,16 @@ def read_manifest(text: str) -> list[tuple[int, list[str]]]:
     return rows
 
 
+def _already_linked(conn, work_id: int, project: str, refs: list[str]) -> bool:
+    import json
+    for (raw,) in conn.execute("SELECT data_json FROM events WHERE work_id=? AND kind='linked'",
+                               (work_id,)):
+        d = json.loads(raw)
+        if d.get("project") == project and d.get("refs") == refs:
+            return True
+    return False
+
+
 def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                by: str, run: str) -> dict:
     """Import entries (and manifest links) in ONE transaction. Raises on any refusal."""
@@ -60,20 +70,32 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
         raise ImportRefused("manifest rows whose bibkey is not in the bib (import refused, "
                             "nothing written): " + "; ".join(bad))
     warnings, work_of = [], {}
+    prior = current_citations(conn, project)
     try:
         for e in entries:
-            wid = store.upsert_work(conn, record_from_entry(e))
+            rec = record_from_entry(e)
+            into = None
+            if not any(conn.execute("SELECT 1 FROM aliases WHERE scheme=? AND value=?", a).fetchone()
+                       for a in identity.aliases_of_record(rec)):
+                # no resolvable alias: a re-import finds its work through the earlier citation
+                into = prior[e.key][0] if e.key in prior else None
+            wid = store.upsert_work(conn, rec, into=into)
             for k, w in work_of.items():
                 if w == wid:
                     warnings.append(f"bibkeys {k!r} and {e.key!r} resolve to the same work {wid}")
             work_of[e.key] = wid
-            store.add_event(conn, wid, "discovered", {"source": "bib-import", "project": project},
-                            by, run)
+            before = prior.get(e.key)
+            if before and before[0] == wid:
+                if before[1]["entry_type"] == e.entry_type and before[1]["fields"] == e.fields:
+                    continue  # unchanged since the last import: write nothing
+            else:
+                store.add_event(conn, wid, "discovered",
+                                {"source": "bib-import", "project": project}, by, run)
             store.add_event(conn, wid, "cited", {"project": project, "bibkey": e.key,
                                                  "entry_type": e.entry_type,
                                                  "fields": e.fields}, by, run)
         for _, r in rows:
-            if r[0]:
+            if r[0] and not _already_linked(conn, work_of[r[1]], project, [r[0]]):
                 store.add_event(conn, work_of[r[1]], "linked",
                                 {"project": project, "refs": [r[0]]}, by, run)
         conn.commit()
@@ -98,7 +120,8 @@ def current_citations(conn, project: str) -> dict[str, tuple[int, dict]]:
 
 def render_bib(conn, project: str) -> str:
     cites = current_citations(conn, project)
-    chunks = [_bibtex.render_entry(_bibtex.BibEntry(d["entry_type"], key, d["fields"])) + "\n"
+    chunks = [_bibtex.render_entry(
+        _bibtex.BibEntry(d["entry_type"], key, d["fields"]), escape=False) + "\n"
               for key, (_, d) in sorted(cites.items())]
     return "\n".join(chunks)
 
@@ -143,4 +166,8 @@ def entry_from_work(conn, work_id: int, bibkey: str = "") -> tuple[str, dict]:
         fields.update(eprint=al["arxiv"], archiveprefix="arXiv")
     if al.get("doi"):
         fields["doi"] = al["doi"]
-    return key, {"entry_type": "misc", "fields": {k: v for k, v in fields.items() if v}}
+    # Invariant: a `cited` event always holds BibTeX SOURCE form (as parse_bib returns it).
+    # Stored metadata is plain text, so escape it here, once, at store time; `ri bib`
+    # then renders the stored fields verbatim.
+    return key, {"entry_type": "misc",
+                 "fields": {k: _bibtex._escape(v) for k, v in fields.items() if v}}

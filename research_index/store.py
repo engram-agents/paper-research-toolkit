@@ -71,8 +71,12 @@ def find_work(conn, raw) -> int | None:
     return None
 
 
-def upsert_work(conn, record: dict) -> int:
-    """Create or merge a work. Does not commit. See module docs for the identity contract."""
+def upsert_work(conn, record: dict, into: int | None = None) -> int:
+    """Create or merge a work. Does not commit. See module docs for the identity contract.
+
+    `into` names an existing work to merge into when NO alias of the record matches any
+    work (used by re-import, which knows the work from its earlier `cited` event).
+    """
     aliases = identity.aliases_of_record(record)
     hits = set()
     for scheme, value in aliases:
@@ -86,8 +90,8 @@ def upsert_work(conn, record: dict) -> int:
             f"aliases {aliases} map to two different works: {a} and {b}; nothing merged")
     authors = record.get("authors")
     fields = {k: record.get(k) for k in _FILL_FIELDS}
-    if hits:
-        work_id = hits.pop()
+    if hits or into is not None:
+        work_id = hits.pop() if hits else into
         cur = conn.execute("SELECT title, year, date, venue, type, abstract, url, authors_json "
                            "FROM works WHERE work_id=?", (work_id,)).fetchone()
         have = dict(zip(_FILL_FIELDS + ("authors_json",), cur))
