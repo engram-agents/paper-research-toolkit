@@ -116,7 +116,10 @@ def add_paper(seed: str,
     status values:
         'added'      — new entry written to bib_path
         'duplicate'  — bibkey already present; nothing written
-        'error'      — fetch failed; details in 'error' field
+        'error'      — nothing written; the fetch failed, the source returned
+                       no usable work (no arXiv entry, or an OpenAlex work
+                       without an id), or no bibkey could be derived;
+                       details in 'error' field
     """
     arxiv_id = _arxiv.normalize_arxiv_id(seed) if not seed.startswith("W") else None
 
