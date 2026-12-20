@@ -201,9 +201,33 @@ def work_summary(work: dict) -> dict:
         "authors": authors,
         "cited_by_count": count if isinstance(count, int) and not isinstance(count, bool) else 0,
         "venue": _str(source.get("display_name")),
+        "publication_date": _str(work.get("publication_date")),
         "openalex_url": work_url,
         "landing_page": landing,
     }
+
+
+# ── Search ────────────────────────────────────────────────────────────────
+
+
+def search_works(filter_str: str, per_page: int = _PER_PAGE,
+                 sort: str = "publication_date:desc") -> tuple[list[dict], int]:
+    """One page of raw Work dicts matching an OpenAlex `filter`, plus `meta.count`.
+
+    The count is the total the API holds for the filter: a caller compares it with the
+    rows returned to see that a page was truncated. Callers parse rows with `work_summary`.
+    Raises OpenAlexError when a 200 response has no `results` list (an error payload) or no
+    `meta.count` that is a non-negative integer: that is a failure, not an empty result.
+    """
+    data = _dict(_get_json(f"{_BASE}/works", params={
+        "filter": filter_str, "per-page": min(per_page, _PER_PAGE), "sort": sort}))
+    results = data.get("results")
+    if not isinstance(results, list):
+        raise OpenAlexError(f"OpenAlex response has no results list: {str(data)[:200]}")
+    count = _dict(data.get("meta")).get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise OpenAlexError(f"OpenAlex response has no usable meta.count: {str(data)[:200]}")
+    return [w for w in results if isinstance(w, dict)], count
 
 
 # ── Citation graph traversal ──────────────────────────────────────────────
