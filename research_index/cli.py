@@ -63,7 +63,7 @@ def cmd_dismiss(args, conn):
 
 def cmd_cite(args, conn):
     wid = _work(conn, args.id)
-    key, entry = bibio.entry_from_work(conn, wid, args.bibkey or "")
+    key, entry = bibio.entry_for_cite(conn, wid, args.bibkey or "")
     if not key:
         raise CliError("cannot derive a bibkey for this work; pass --bibkey")
     holder = bibio.current_citations(conn, args.project).get(key)
