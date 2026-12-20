@@ -120,6 +120,25 @@ def test_cite_stores_source_form_and_bib_round_trips(tmp_path):
     assert r"{R\&D in a\_b}" in out.read_text()
 
 
+def test_cite_and_bib_leave_url_doi_unescaped(tmp_path):
+    db = str(tmp_path / "i.db")
+    conn = store.connect(db)
+    store.upsert_work(conn, {"doi": "10.1/x_y", "title": "T a_b", "authors": ["Roe, R"],
+                             "year": "2023", "url": "https://example.org/a_b"})
+    conn.commit()
+    conn.close()
+    assert cli.main(["cite", "10.1/x_y", "--project", "p", "--bibkey", "k", "--db", db]) == 0
+    conn = store.connect(db)
+    data = json.loads(conn.execute("SELECT data_json FROM events WHERE kind='cited'").fetchone()[0])
+    assert data["fields"]["url"] == "https://example.org/a_b"
+    assert data["fields"]["doi"] == "10.1/x_y"
+    assert data["fields"]["title"] == r"T a\_b"
+    out = tmp_path / "o.bib"
+    assert cli.main(["bib", "--project", "p", "--out", str(out), "--db", db]) == 0
+    text = out.read_text()
+    assert "{https://example.org/a_b}" in text and "{10.1/x_y}" in text
+
+
 def _import(db, bib, man=FIX / "ri_sample.tsv"):
     assert cli.main(["import-bib", str(bib), "--project", "p", "--manifest", str(man),
                      "--db", db]) == 0

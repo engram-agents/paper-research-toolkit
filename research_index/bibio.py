@@ -170,4 +170,4 @@ def entry_from_work(conn, work_id: int, bibkey: str = "") -> tuple[str, dict]:
     # Stored metadata is plain text, so escape it here, once, at store time; `ri bib`
     # then renders the stored fields verbatim.
     return key, {"entry_type": "misc",
-                 "fields": {k: _bibtex._escape(v) for k, v in fields.items() if v}}
+                 "fields": {k: _bibtex.escape_field(k, v) for k, v in fields.items() if v}}
