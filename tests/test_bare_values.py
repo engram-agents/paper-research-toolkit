@@ -254,3 +254,90 @@ def test_c8_parse_bib_itself_does_not_refuse(tmp_path):
     bib = tmp_path / "x.bib"
     bib.write_text(text)
     assert _bibtex.existing_keys(bib) == {"c1", "c2"}
+
+
+# ---- C9: a `#` concatenation is ONE expression ----
+C9A_CELLS = {
+    "comma": 'jan # " 1, 2026"',
+    "close_brace_in_braces": "jan # {a {b, c} d}",
+    "newline_in_quotes": 'jan # "line1\n    line2"',
+    "two_joins": 'jan # " a, " # feb',
+    "newline_before_hash": 'jan\n    # " x, y"',
+}
+
+
+def _c9_text(expr, key="k1"):
+    return ("@misc{%s,\n  title = {T},\n  note = %s,\n  year = {2026},\n"
+            "  doi = {10.1234/c9},\n}\n" % (key, expr))
+
+
+@pytest.mark.parametrize("cell", sorted(C9A_CELLS))
+def test_c9a_bare_first_concatenation_round_trips_at_source_form(tmp_path, cell):
+    expr = C9A_CELLS[cell]
+    src = _c9_text(expr)
+    s = _entry(src)
+    assert s.bare == frozenset({"note"}) and s.concat == frozenset()
+    assert s.fields["note"] == expr.strip()
+    assert s.fields["title"] == "T" and s.fields["year"] == "2026"
+    db = str(tmp_path / "i.db")
+    rc, out, err = _import(tmp_path, src, db)
+    assert rc == 0, err
+    bib = _bib_out(db)
+    assert expr.strip() in bib  # the expression is written back verbatim
+    got = _entry(bib)
+    assert got.fields["note"] == s.fields["note"]
+    assert got.bare == s.bare
+    assert got.fields["year"] == "2026" and got.fields["title"] == "T"
+
+
+@pytest.mark.parametrize("val", [
+    '{A} # " x, y"',
+    '"A" # {x, y}',
+    '{A} # jan # " x, y"',
+])
+def test_c9b_delimited_first_concatenation_refused_even_with_comma_tail(tmp_path, val):
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    text = "@misc{cat2,\n  title = %s,\n  year = {2026},\n  doi = {10.1234/cat2},\n}\n" % val
+    e = _entry(text)
+    assert e.concat == frozenset({"title"})
+    assert set(e.fields) == {"title", "year", "doi"}  # not cut into value plus garbage
+    assert e.fields["year"] == "2026"
+    rc, out, err = _import(tmp_path, text, db)
+    assert rc == 2
+    assert "cat2" in err and "title" in err
+    assert _counts(db) == before
+
+
+@pytest.mark.parametrize("text,key", [
+    ('@misc{u1,\n  title = {T},\n  note = jan # "abc, \n  year = {2026}\n}\n', "u1"),
+    ('@misc{u2,\n  title = {T},\n  note = jan # {abc,\n  year = {2026},\n', "u2"),
+    ('@misc{u3,\n  title = {A} # "x,\n  year = {2026}\n}\n', "u3"),
+])
+def test_c9c_unterminated_part_refused_and_parse_bib_does_not_raise(tmp_path, text, key):
+    _bibtex.parse_bib(text)  # no hang, no raise: malformed input as before
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    rc, out, err = _import(tmp_path, BARE.replace("a1", "b1") + "\n" + text, db)
+    assert rc == 2
+    assert key in err
+    assert _counts(db) == before
+
+
+def test_c9c_parse_bib_stays_in_its_entry_and_keeps_later_entries():
+    text = ('@misc{u1,\n  title = {T},\n  note = jan # "abc, \n  year = {2026}\n}\n'
+            '@misc{u4,\n  title = {Four},\n}\n')
+    es = {e.key: e for e in _bibtex.parse_bib(text)}
+    assert "u4" in es and es["u4"].fields["title"] == "Four"
+    assert "note" not in es["u1"].fields  # the unterminated field is not invented
+
+
+def test_c9d_plain_values_unchanged():
+    src = ('@misc{p,\n  a = {x {y, z} w},\n  b = "q, r",\n  c = 2020,\n  d = may\n,\n'
+           '  e = {1} ,\n  f = ab # cd,\n}\n')
+    e = _entry(src)
+    assert e.fields == {"a": "x {y, z} w", "b": "q, r", "c": "2020", "d": "may",
+                        "e": "1", "f": "ab # cd"}
+    assert e.bare == frozenset({"c", "d", "f"}) and e.concat == frozenset()

@@ -75,12 +75,18 @@ def read_manifest(text: str) -> list[tuple[int, list[str]]]:
 def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                by: str, run: str) -> dict:
     """Import entries (and manifest links) in ONE transaction. Raises on any refusal."""
-    entries, skipped = _bibtex.scan_bib(bib_text)
+    entries, skipped, unclosed = _bibtex.scan_bib_report(bib_text)
     if skipped:
         found = " and ".join(f"{n} @{k}" for k, n in sorted(skipped.items()))
         raise ImportRefused(f"the file holds {found} entries, which `ri` does not model: their "
                             "definitions would be lost from the exported bib (import refused, "
                             "nothing written)")
+    bad = [f"{e.key!r} field {f!r}" for e in entries for f in sorted(e.unterminated)]
+    bad += [f"{k!r} (the entry is never closed)" for k in unclosed]
+    if bad:
+        raise ImportRefused("a value holds a { or \" that is never closed, so the rest of the "
+                            "entry cannot be read (import refused, nothing written): "
+                            + "; ".join(bad))
     cat = [f"{e.key!r} field {f!r}" for e in entries for f in sorted(e.concat)]
     if cat:
         raise ImportRefused("a field value is a # concatenation that starts with a braced or "

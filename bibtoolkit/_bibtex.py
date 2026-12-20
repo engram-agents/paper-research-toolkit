@@ -41,6 +41,10 @@ class BibEntry:
     # part. The parser keeps only that first part, so these cannot round-trip; `parse_bib`
     # records them and leaves the refusal to the caller.
     concat: frozenset[str] = frozenset()
+    # Fields whose value holds a part (`{...}` or `"..."`) that is never closed. `parse_bib`
+    # stops reading the entry's fields there, as it always did for malformed input; the
+    # caller that must not lose data (`ri import-bib`) refuses.
+    unterminated: frozenset[str] = frozenset()
 
 
 def _find_matching_brace(text: str, open_pos: int) -> int:
@@ -68,15 +72,79 @@ _FIELD_RE = re.compile(
 )
 
 
-def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str]]:
+def _scan_part(body: str, i: int) -> int:
+    """End index (exclusive) of the value part starting at `i`, or -1 if it never closes.
+
+    A part is a balanced `{...}`, a `"..."` string (braces inside it balanced, the closing
+    quote only at brace depth 0), or an undelimited token, which runs to a `,`, a newline
+    or a `#` (or the end of the body).
+    """
+    ch = body[i]
+    if ch == "{":
+        close = _find_matching_brace(body, i)
+        return -1 if close == -1 else close + 1
+    if ch == '"':
+        depth = 0
+        j = i + 1
+        while j < len(body):
+            c = body[j]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+            elif c == '"' and depth <= 0:
+                return j + 1
+            j += 1
+        return -1
+    j = i
+    while j < len(body) and body[j] not in ",\n#":
+        j += 1
+    return j
+
+
+def _scan_value(body: str, start: int) -> tuple[int, int, int]:
+    """Read one field value, a `#` concatenation of parts, starting at `start`.
+
+    Returns (end, parts, first_end): `end` is where the expression stops (a `,` or the
+    end of the body lies outside every part there), `parts` the number of parts, and
+    `first_end` where the first part stops. `parts == -1` means a part never closes.
+    """
+    i = start
+    first_end = -1
+    parts = 0
+    while True:
+        e = _scan_part(body, i)
+        if e == -1:
+            return len(body), -1, first_end
+        parts += 1
+        if first_end == -1:
+            first_end = e
+        k = e
+        while k < len(body) and body[k] in " \t\n\r":
+            k += 1
+        if k < len(body) and body[k] == "#":
+            i = k + 1
+            while i < len(body) and body[i] in " \t\n\r":
+                i += 1
+            if i >= len(body):
+                return e, parts, first_end
+            continue
+        return e, parts, first_end
+
+
+def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str], set[str]]:
     """Parse the fields section of a BibTeX entry body (between key, and }).
 
-    Returns (fields, bare, concat): `bare` names the undelimited fields, `concat` the
-    fields whose value is a `#` concatenation starting with a braced or quoted part.
+    Returns (fields, bare, concat, unterminated): `bare` names the fields whose value
+    starts undelimited (a number, a macro name, or such a name `#`-joined to more parts,
+    stored as the whole expression text), `concat` the fields whose value is a `#`
+    concatenation starting with a braced or quoted part (only that first part is kept),
+    `unterminated` a field with a part that never closes (reading the entry stops there).
     """
     fields_out: dict[str, str] = {}
     bare: set[str] = set()
     concat: set[str] = set()
+    unterminated: set[str] = set()
     i = 0
     while i < len(body):
         m = _FIELD_RE.search(body, i)
@@ -89,34 +157,18 @@ def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str]]:
             value_start += 1
         if value_start >= len(body):
             break
-        delim = body[value_start]
-        is_bare = False
-        if delim == "{":
-            close = _find_matching_brace(body, value_start)
-            if close == -1:
-                break
-            value = body[value_start + 1:close]
-            i = close + 1
-        elif delim == '"':
-            close = body.find('"', value_start + 1)
-            if close == -1:
-                break
-            value = body[value_start + 1:close]
-            i = close + 1
+        end, parts, first_end = _scan_value(body, value_start)
+        if parts == -1:
+            unterminated.add(name)
+            break
+        is_bare = body[value_start] not in '{"'
+        if is_bare:
+            value = body[value_start:end].strip()
         else:
-            # Unquoted (could be a number or string-name reference)
-            j = value_start
-            while j < len(body) and body[j] not in ",\n":
-                j += 1
-            value = body[value_start:j].strip()
-            i = j
-            is_bare = True
-        if not is_bare:
-            k = i
-            while k < len(body) and body[k] in " \t\n\r":
-                k += 1
-            if k < len(body) and body[k] == "#":
+            value = body[value_start + 1:first_end - 1]
+            if parts > 1:
                 concat.add(name)
+        i = end
         # Skip trailing comma
         while i < len(body) and body[i] in ", \t\n\r":
             i += 1
@@ -125,7 +177,7 @@ def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str]]:
             bare.add(name)
         else:
             bare.discard(name)
-    return fields_out, bare, concat
+    return fields_out, bare, concat, unterminated
 
 
 _AT_RE = re.compile(r"@(?P<type>[a-zA-Z]+)\s*\{")
@@ -140,8 +192,20 @@ def scan_bib(text: str) -> tuple[list[BibEntry], dict[str, int]]:
     """Parse `text`; return (entries, skipped) where `skipped` counts the top-level
     `@string` / `@preamble` entries the parser does not model (type name lower-cased,
     only kinds that occur). `@comment` is not counted: it has no semantic content."""
+    entries, skipped, _ = scan_bib_report(text)
+    return entries, skipped
+
+
+def scan_bib_report(text: str) -> tuple[list[BibEntry], dict[str, int], list[str]]:
+    """`scan_bib` plus `unclosed`: the keys of entries whose closing brace is never found.
+
+    Such an entry (and everything after it) is dropped, as `parse_bib` always did for
+    malformed input; a caller that must not lose data reads `unclosed` and refuses.
+    A field with a part that never closes is on the entry's `unterminated` set instead.
+    """
     entries: list[BibEntry] = []
     skipped: dict[str, int] = {}
+    unclosed: list[str] = []
     pos = 0
     while pos < len(text):
         at = _AT_RE.search(text, pos)
@@ -164,10 +228,11 @@ def scan_bib(text: str) -> tuple[list[BibEntry], dict[str, int]]:
         outer_open = text.find("{", m.start())
         outer_close = _find_matching_brace(text, outer_open)
         if outer_close == -1:
+            unclosed.append(key)
             break
         # Body is everything after `key,` up to (but not including) outer_close
         body = text[m.end():outer_close]
-        fields_dict, bare, concat = _parse_fields(body)
+        fields_dict, bare, concat, unterminated = _parse_fields(body)
         raw = text[m.start():outer_close + 1]
         entries.append(BibEntry(
             entry_type=entry_type,
@@ -176,9 +241,10 @@ def scan_bib(text: str) -> tuple[list[BibEntry], dict[str, int]]:
             raw=raw,
             bare=frozenset(bare),
             concat=frozenset(concat),
+            unterminated=frozenset(unterminated),
         ))
         pos = outer_close + 1
-    return entries, skipped
+    return entries, skipped, unclosed
 
 
 def parse_bib(text: str) -> list[BibEntry]:
