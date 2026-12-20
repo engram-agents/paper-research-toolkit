@@ -118,9 +118,11 @@ def _dict(x) -> dict:
     return x if isinstance(x, dict) else {}
 
 
-# An OpenAlex work id: bare `W123` or `https://openalex.org/W123` (trailing whitespace
-# allowed). `research_index.identity` uses this same object for the `openalex` alias.
-WORK_ID_RE = re.compile(r"(?:^|openalex\.org/)(W\d+)\s*$")
+# An OpenAlex work id, anchored at the start of the string: `W` and digits (`W123`), optionally
+# preceded by exactly `https://openalex.org/` or `http://openalex.org/`, then optional
+# trailing whitespace. Any other prefix or host is refused. `research_index.identity` uses
+# this same object for the `openalex` alias.
+WORK_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)\s*$")
 
 
 def has_work_id(w) -> bool:

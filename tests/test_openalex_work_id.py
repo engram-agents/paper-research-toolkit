@@ -12,6 +12,10 @@ from research_index import identity
     None, [], {}, {"id": None}, {"id": 3}, {"id": True}, {"id": ""}, {"id": " "},
     {"id": "garbage"}, {"id": "https://openalex.org/"}, {"id": "W"},
     {"id": "https://openalex.org/Wabc"},
+    {"id": "https://notopenalex.org/W1"}, {"id": "https://evil.com/openalex.org/W1"},
+    {"id": "https://api.openalex.org/W1"}, {"id": "openalex.org/W1"},
+    {"id": "https://example.org/W123"}, {"id": "notW123"}, {"id": "xW1"},
+    {"id": "https://openalex.org/works/W1"},
 ], ids=repr)
 def test_has_work_id_false(w):
     assert _openalex.has_work_id(w) is False
@@ -19,6 +23,7 @@ def test_has_work_id_false(w):
 
 @pytest.mark.parametrize("w", [
     {"id": "W1"}, {"id": "https://openalex.org/W123"}, {"id": "https://openalex.org/W123 "},
+    {"id": "http://openalex.org/W123"},
 ], ids=repr)
 def test_has_work_id_true(w):
     assert _openalex.has_work_id(w) is True

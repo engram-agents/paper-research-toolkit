@@ -28,6 +28,19 @@ def test_normalize_forms():
     assert identity.normalize("url", "https://x.org/a/") == "https://x.org/a"
 
 
+@pytest.mark.parametrize("v", [
+    "https://notopenalex.org/W1", "https://evil.com/openalex.org/W1",
+    "https://api.openalex.org/W1", "openalex.org/W1", "https://example.org/W123",
+    "notW123", "xW1", "https://openalex.org/works/W1",
+])
+def test_normalize_openalex_refuses_foreign_forms(v):
+    assert identity.normalize("openalex", v) == ""
+
+
+def test_normalize_openalex_accepts_http_prefix():
+    assert identity.normalize("openalex", "http://openalex.org/W123") == "W123"
+
+
 def test_arxiv_doi_yields_arxiv_alias_but_not_reverse():
     al = identity.expand("doi", "10.48550/arXiv.2501.13956")
     assert ("arxiv", "2501.13956") in al and ("doi", "10.48550/arxiv.2501.13956") in al
