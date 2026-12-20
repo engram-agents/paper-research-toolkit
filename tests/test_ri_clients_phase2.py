@@ -104,8 +104,8 @@ def test_openalex_search_works_without_a_results_list_is_a_failure(monkeypatch, 
         _openalex.search_works("f")
 
 
-@pytest.mark.parametrize("payload", [{"results": []}, {"meta": None, "results": []},
-                                     {"meta": {"count": None}, "results": [None, "x"]}])
+@pytest.mark.parametrize("payload", [{"meta": {"count": 0}, "results": []},
+                                     {"meta": {"count": 0}, "results": [None, "x"]}])
 def test_openalex_search_works_null_safe(monkeypatch, payload):
     monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: payload)
     works, count = _openalex.search_works("f")

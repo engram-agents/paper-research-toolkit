@@ -37,7 +37,8 @@ def arxiv_search_query(text: str) -> str:
 def load_topics(path) -> list[dict]:
     """Read the topics file: a JSON list of {name, why, openalex, arxiv}.
     Grammar: arxiv: phrases joined by ' AND '; each phrase is searched in all fields as an exact phrase.
-    Refused: an arxiv value that is blank, has an empty phrase, or holds a double quote."""
+    Refused: an arxiv value that is blank, has an empty phrase, holds a double quote, or holds
+    whitespace or a control character other than the plain space."""
     try:
         topics = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -55,6 +56,9 @@ def load_topics(path) -> list[dict]:
             if not ax or any(not p.strip() for p in f" {ax} ".split(" AND ")):
                 raise CliError(f"topic {t['name']!r}: the arxiv query is empty or has an empty "
                                "phrase around AND")
+            if any(c != " " and (c.isspace() or not c.isprintable()) for c in t["arxiv"]):
+                raise CliError(f"topic {t['name']!r}: the arxiv query may hold plain spaces only "
+                               "(no tab, newline or other control character)")
             if '"' in ax:
                 raise CliError(f"topic {t['name']!r}: the arxiv query must not contain a double "
                                "quote (phrases are quoted for you)")

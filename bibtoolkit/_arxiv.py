@@ -63,6 +63,18 @@ def _root(body: str):
         return None
 
 
+def _error_message(root) -> Optional[str]:
+    """The message of an arXiv error feed, or None when `root` is not one. arXiv reports a bad
+    request as a feed with an entry whose `<id>` ends `/api/errors` and whose `<summary>` is the
+    message; it is never a paper."""
+    for entry in root.findall("atom:entry", _NS):
+        id_el = entry.find("atom:id", _NS)
+        if id_el is not None and (id_el.text or "").strip().rstrip("/").endswith("/api/errors"):
+            summary_el = entry.find("atom:summary", _NS)
+            return ((summary_el.text or "").strip() if summary_el is not None else "") or "no message"
+    return None
+
+
 def _parse_entry(entry, arxiv_id: str) -> dict:
     """The one parser for an Atom <entry>: the dict `fetch_metadata` and `search` return."""
     title_el = entry.find("atom:title", _NS)
@@ -113,7 +125,7 @@ def fetch_metadata(arxiv_id: str) -> Optional[dict]:
     if resp.status_code != 200:
         return None
     root = _root(resp.text or "")
-    if root is None:
+    if root is None or _error_message(root) is not None:
         return None
     entry = root.find("atom:entry", _NS)
     if entry is None:
@@ -152,8 +164,9 @@ _OPENSEARCH_TOTAL = "{http://a9.com/-/spec/opensearch/1.1/}totalResults"
 
 def _page(query: str, start: int, size: int) -> tuple[list[dict], int, int, Optional[int]]:
     """One request. Returns (usable entries, entries dropped for an old-style id, raw entry
-    count, the feed's `opensearch:totalResults` or None when missing or not an integer). Raises RuntimeError on a network error, a non-200 status or a throttled (non-XML)
-    response: a silent empty list would read as "nothing new"."""
+    count, the feed's `opensearch:totalResults` or None when missing or not an integer). Raises RuntimeError on a network error, a non-200 status, a throttled (non-XML)
+    response or an arXiv error feed (whatever the status; the message is carried): a silent
+    empty list would read as "nothing new"."""
     headers = {"User-Agent": _config.user_agent()}
     params = {"search_query": query, "start": start, "max_results": size,
               "sortBy": "submittedDate", "sortOrder": "descending"}
@@ -163,10 +176,18 @@ def _page(query: str, start: int, size: int) -> tuple[list[dict], int, int, Opti
     except requests.RequestException as e:
         raise RuntimeError(f"arxiv network error: {e}") from e
     if resp.status_code != 200:
-        raise RuntimeError(f"arxiv API returned {resp.status_code}")
+        try:
+            error = _error_message(_root(resp.text or ""))
+        except (RuntimeError, AttributeError):    # a body that is not a feed: the status alone
+            error = None
+        raise RuntimeError(f"arxiv API returned {resp.status_code}"
+                           + (f": {error}" if error is not None else ""))
     root = _root(resp.text or "")
     if root is None:
         raise RuntimeError("arxiv API returned unparseable XML")
+    error = _error_message(root)
+    if error is not None:
+        raise RuntimeError(f"arxiv API error: {error}")
     out, old_style, raw = [], 0, 0
     for entry in root.findall("atom:entry", _NS):
         raw += 1
@@ -191,12 +212,14 @@ def search(query: str, since: Optional[str] = None, page_size: int = ARXIV_PAGE_
     `query` is an arXiv `search_query` string (e.g. `all:"agent memory"`). The walk ends when a
     page holds an entry published before `since` (YYYY-MM-DD), when a page is shorter than
     `page_size`, or after `max_pages` pages; in the last case with no older entry seen,
-    `truncated` is set. A short page with `since` given and nothing older seen ends the walk as
+    `truncated` is set, unless the last page's feed total shows the read reached the end
+    (`start + got >= total`). A short page with `since` given and nothing older seen ends the walk as
     complete only when the feed's total says so (`start + got >= total`); otherwise `short` is set. Entries without a new-style `YYMM.NNNNN` id or without a `published`
     date are counted in `dropped`, not returned. Each request waits for `_throttle`.
     Raises RuntimeError as `_page` does.
     """
     res = SearchResult()
+    complete = False
     for page in range(max_pages):
         entries, old_style, raw, total = _page(query, page * page_size, page_size)
         res.pages += 1
@@ -212,10 +235,11 @@ def search(query: str, since: Optional[str] = None, page_size: int = ARXIV_PAGE_
             older = older or bool(since and m["published"] < since)
         if older:
             return res
+        start = page * page_size
         if raw < page_size:
-            start = page * page_size
             if since and not (total is not None and start + raw >= total):
                 res.short = {"start": start, "got": raw, "total": total}
             return res
-    res.truncated = True
+        complete = total is not None and start + raw >= total
+    res.truncated = not complete
     return res
