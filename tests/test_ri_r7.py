@@ -1,5 +1,6 @@
 """Round 7: no phantom manifest rows, a byte-deterministic manifest, conflicting duplicate
-rows refused, and the fresh-database round trip across histories."""
+rows refused, and a fresh database reproducing the rendered bib and manifest TEXT across
+histories (the text, not the grouping of entries into works)."""
 
 import os
 import random
@@ -161,7 +162,10 @@ def test_s1_same_bibkey_different_evidence_ids_is_not_a_conflict(tmp_path):
     assert _import(conn, _bib([("a", "10.1/x")]), man)["links"] == 2
 
 
-# ---- S2: a fresh database reproduces the rendered pair, across histories -----------------
+# ---- S2: a fresh database reproduces the rendered pair's TEXT, across histories ----------
+# Aliases are history: a live database can hold one work for entries that, as exported,
+# share no alias, so a fresh import of the rendered pair may group entries into works
+# differently. What it must reproduce is the rendered bib and manifest text.
 
 KEYS = ("a", "b", "c")
 DOIS = (None, "10.1/x", "10.1/y", "10.1/z")
@@ -208,6 +212,8 @@ def _play(conn, ops):
 
 
 def test_s2_fresh_database_round_trip_across_histories(tmp_path):
+    """Text, not work grouping: the rendered bib and manifest of a fresh database that
+    imported the rendered pair equal the originals; the works may be grouped differently."""
     rng = random.Random(7)
     store.connect(str(tmp_path / "empty.db")).close()  # the schema is built once, then copied
     fresh_db = lambda name: shutil.copy(tmp_path / "empty.db", tmp_path / name)  # noqa: E731
