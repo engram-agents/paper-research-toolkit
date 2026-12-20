@@ -124,9 +124,9 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
             before = prior.get(e.key)
             if before and before[0] != wid:
                 warnings.append(
-                    f"bibkey {e.key!r} moved from work {before[0]} to work {wid}; evidence "
-                    f"links made for work {before[0]} stay on it until the manifest is "
-                    f"re-imported")
+                    f"bibkey {e.key!r} moved from work {before[0]} to work {wid}; its "
+                    f"evidence rows are left out of `ri manifest` until the manifest is "
+                    f"re-imported, which relinks them to work {wid}")
             if before and before[0] == wid:
                 if before[1]["entry_type"] == e.entry_type and before[1]["fields"] == e.fields:
                     continue  # unchanged since the last import: write nothing

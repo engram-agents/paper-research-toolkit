@@ -58,6 +58,20 @@ def test_b1_moved_key_row_is_not_rendered_under_the_old_works_other_key(tmp_path
     assert bibio.manifest_rows(conn, "p") == [("ref_1", "a", "ua", "ta")]
 
 
+def test_b1_moved_warning_says_the_row_is_left_out_until_reimport(tmp_path):
+    conn, man, moved = _b1_setup(tmp_path)
+    res = _import(conn, moved)  # bib only
+    line = next(w for w in res["warnings"] if "moved" in w)
+    wids = sorted({r[0] for r in conn.execute("SELECT work_id FROM events WHERE kind='cited'")})
+    assert "'b'" in line and all(f"work {i}" in line for i in wids)
+    assert "ri manifest" in line and "re-imported" in line
+    assert "left out" in line and "stay on" not in line
+    # the behaviour the sentence describes: the moved key's pair is absent right now
+    assert [(r[0], r[1]) for r in bibio.manifest_rows(conn, "p")] == [("ref_1", "a")]
+    _import(conn, moved, man)  # ... and re-importing the manifest brings it back
+    assert ("ref_1", "b") in [(r[0], r[1]) for r in bibio.manifest_rows(conn, "p")]
+
+
 def test_b1_reimporting_the_manifest_relinks_the_moved_key_to_its_new_work(tmp_path):
     conn, man, moved = _b1_setup(tmp_path)
     _import(conn, moved)
