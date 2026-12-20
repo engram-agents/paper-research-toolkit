@@ -56,7 +56,7 @@ def fetch(tmp_path, *topics, extra=()):
 
 def test_fetch_adds_works_and_one_discovered_event_per_work(tmp_path, api):
     api.oa["agent memory"] = ([oa_work(1, "Alpha", doi="10.1/a"), oa_work(2, "Beta")], 2)
-    api.ax["agent memory"] = [arxiv_meta("2501.00001", "Gamma")]
+    api.ax['all:"agent memory"'] = [arxiv_meta("2501.00001", "Gamma")]
     out = run_json("fetch", "--topics", _topics(tmp_path, T("memory", "agent memory", "agent memory")),
                    "--since", "2026-01-01", "--db", tmp_path / "i.db")
     assert out["new"] == 3 and out["refound"] == 0 and out["shortfalls"] == [] and out["failures"] == []
@@ -65,6 +65,7 @@ def test_fetch_adds_works_and_one_discovered_event_per_work(tmp_path, api):
     ev = [e for w in range(1, 4) for e in store.events_of(conn, w) if e["kind"] == "discovered"]
     assert len(ev) == 3 and all(e["run"] == out["run"] and e["data"]["source"] == "fetch" for e in ev)
     assert ev[0]["data"] == {"source": "fetch", "topics": ["memory"], "query": "agent memory"}
+    assert ev[2]["data"]["query"] == 'all:"agent memory"'      # the arXiv work: what was sent
 
 
 def test_refound_work_gets_a_new_discovered_event_and_is_not_new(tmp_path, api):
@@ -95,7 +96,7 @@ def test_no_shortfall_when_all_rows_returned(tmp_path, api):
 
 def test_t8_source_failure_is_listed_and_the_run_continues(tmp_path, api):
     api.oa["qa"] = _openalex.OpenAlexError("boom")
-    api.ax["qa"] = RuntimeError("arxiv throttled")
+    api.ax["all:qa"] = RuntimeError("arxiv throttled")
     api.oa["qb"] = ([oa_work(5, "Survivor")], 1)
     rc, out, err = fetch(tmp_path, T("A", "qa", "qa"), T("B", "qb"), extra=("--json",))
     assert rc == 3
@@ -114,7 +115,7 @@ def test_failure_is_in_text_output_too(tmp_path, api):
 
 def test_t9_same_paper_from_both_sources_is_one_work_with_both_topics(tmp_path, api):
     api.oa["qa"] = ([oa_work(1, "Same Paper", doi="10.48550/arXiv.2501.13956")], 1)
-    api.ax["qb"] = [arxiv_meta("2501.13956", "Same Paper")]
+    api.ax["all:qb"] = [arxiv_meta("2501.13956", "Same Paper")]
     out = run_json("fetch", "--topics", _topics(tmp_path, T("A", "qa"), T("B", "", "qb")),
                    "--since", "2026-01-01", "--db", tmp_path / "i.db")
     assert out["new"] == 1
@@ -126,7 +127,7 @@ def test_t9_same_paper_from_both_sources_is_one_work_with_both_topics(tmp_path, 
 
 def test_t9_title_only_match_is_maybe_same_never_a_merge(tmp_path, api):
     api.oa["qa"] = ([oa_work(1, "Memory for Agents")], 1)
-    api.ax["qb"] = [arxiv_meta("2501.00007", "Memory for agents")]
+    api.ax["all:qb"] = [arxiv_meta("2501.00007", "Memory for agents")]
     out = run_json("fetch", "--topics", _topics(tmp_path, T("A", "qa"), T("B", "", "qb")),
                    "--since", "2026-01-01", "--db", tmp_path / "i.db")
     assert out["new"] == 2
@@ -152,7 +153,7 @@ def test_work_without_openalex_id_is_skipped_and_reported(tmp_path, api):
 
 
 def test_arxiv_entries_older_than_since_are_dropped(tmp_path, api):
-    api.ax["q"] = [arxiv_meta("2501.00001", "Old", published="2025-12-31"),
+    api.ax["all:q"] = [arxiv_meta("2501.00001", "Old", published="2025-12-31"),
                    arxiv_meta("2501.00002", "Fresh", published="2026-01-01")]
     out = run_json("fetch", "--topics", _topics(tmp_path, T("A", "", "q")), "--since", "2026-01-01",
                    "--db", tmp_path / "i.db")
@@ -215,6 +216,7 @@ class ArxivHttp:
     def __init__(self):
         self.pages, self.starts, self.params = {}, [], []
         self.n = 0
+        self.total = None            # the feed's opensearch:totalResults; None leaves it out
 
     def entry(self, published, aid=None):
         self.n += 1
@@ -228,9 +230,13 @@ class ArxivHttp:
         self.starts.append(params.get("start", 0))
         rows = self.pages.get(params.get("start", 0), [])
 
+        total = ("" if self.total is None else
+                 "<opensearch:totalResults xmlns:opensearch='http://a9.com/-/spec/opensearch/1.1/'>"
+                 f"{self.total}</opensearch:totalResults>")
+
         class R:
             status_code = 200
-            text = ("<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'>" + "".join(
+            text = ("<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'>" + total + "".join(
                 f"<entry><id>http://arxiv.org/abs/{aid}v1</id>"
                 + (f"<published>{pub}T00:00:00Z</published>" if pub else "")
                 + f"<title>T {aid}</title><summary>S</summary></entry>" for aid, pub in rows)
@@ -281,6 +287,7 @@ def test_arxiv_truncation_line_is_in_the_text_output_too(tmp_path, ax):
 
 def test_arxiv_short_first_page_is_one_call_and_no_shortfall(tmp_path, ax):
     ax.pages = {0: [ax.entry(IN) for _ in range(7)]}
+    ax.total = 7
     rc, out, err = fetch(tmp_path, T("A", "", "q"), extra=("--json",))
     assert ax.starts == [0] and rc == 0 and json.loads(out)["shortfalls"] == []
     assert json.loads(out)["new"] == 7
@@ -301,7 +308,7 @@ def test_arxiv_dropped_entries_are_reported_in_text_and_on_stderr(tmp_path, ax):
     assert rc == 0, err
     assert "arxiv 1 (3 dropped: 2 old-style id, 1 no published date)" in out
     assert "SKIPPED arxiv [A]: 2 entries with an old-style id" in err
-    assert "SKIPPED arxiv [A]: 1 entries without a published date" in err
+    assert "SKIPPED arxiv [A]: 1 entry without a published date" in err
 
 
 def test_arxiv_entries_older_than_since_are_not_counted_as_dropped(tmp_path, ax):
@@ -315,7 +322,7 @@ def test_openalex_skipped_rows_are_in_text_and_on_stderr(tmp_path, api):
     rc, out, err = fetch(tmp_path, T("A", "q"))
     assert rc == 0, err
     assert "openalex 1 of 2 (1 skipped: no work id)" in out
-    assert "SKIPPED openalex [A]: 1 rows without a work id" in err
+    assert "SKIPPED openalex [A]: 1 row without a work id" in err
 
 
 def test_openalex_response_without_a_results_list_is_a_failure(tmp_path, api, monkeypatch):
@@ -350,7 +357,7 @@ def test_exit_3_on_one_shortfall(tmp_path, api):
 
 def test_exit_3_when_every_source_fails(tmp_path, api):
     api.oa["q"] = _openalex.OpenAlexError("down")
-    api.ax["q"] = RuntimeError("down too")
+    api.ax["all:q"] = RuntimeError("down too")
     rc, out, err = fetch(tmp_path, T("A", "q", "q"))
     assert rc == 3 and counts(store.connect(tmp_path / "i.db")) == (0, 0)
 

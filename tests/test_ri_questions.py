@@ -384,8 +384,8 @@ def test_t12_snowball_adds_top_n_as_discovered_and_adds_missing_seed_first(conn,
     c = store.connect(db)
     seed_id = store.find_work(c, "2501.13956")
     seed_ev = [e for e in store.events_of(c, seed_id) if e["kind"] == "discovered"]
-    assert seed_ev[0]["data"] == {"source": "manual", "note": "snowball seed"}
-    assert not [e for e in store.events_of(c, known) if e["data"].get("note") == "snowball seed"]
+    assert seed_ev[0]["data"] == {"source": "manual", "via": "snowball seed"}
+    assert not [e for e in store.events_of(c, known) if e["data"].get("via") == "snowball seed"]
     first = store.find_work(c, "W1")
     ev = [e for e in store.events_of(c, first) if e["kind"] == "discovered"][0]
     assert ev["data"] == {"source": "snowball", "seeds": ["2501.13956", "10.1/known"],

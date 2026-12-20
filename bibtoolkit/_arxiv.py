@@ -135,17 +135,24 @@ class SearchResult:
     entry dated before `since` (the entry that ended the walk). `dropped` counts, by reason,
     entries that could not be used. `read` counts every entry the feed returned. `truncated` is
     True when the page cap stopped the walk with nothing older than `since` seen: more entries
-    in the window may exist."""
+    in the window may exist. `short` is set (to {"start", "got", "total"}) when a page came back
+    shorter than `page_size`, `since` was given, nothing older than `since` was seen and the
+    feed's own `opensearch:totalResults` does not say the walk reached its end (`total` is None
+    when the feed gave none or not an integer): the read may be short."""
     entries: list = field(default_factory=list)
     dropped: dict = field(default_factory=dict)
     read: int = 0
     pages: int = 0
     truncated: bool = False
+    short: Optional[dict] = None
 
 
-def _page(query: str, start: int, size: int) -> tuple[list[dict], int, int]:
+_OPENSEARCH_TOTAL = "{http://a9.com/-/spec/opensearch/1.1/}totalResults"
+
+
+def _page(query: str, start: int, size: int) -> tuple[list[dict], int, int, Optional[int]]:
     """One request. Returns (usable entries, entries dropped for an old-style id, raw entry
-    count). Raises RuntimeError on a network error, a non-200 status or a throttled (non-XML)
+    count, the feed's `opensearch:totalResults` or None when missing or not an integer). Raises RuntimeError on a network error, a non-200 status or a throttled (non-XML)
     response: a silent empty list would read as "nothing new"."""
     headers = {"User-Agent": _config.user_agent()}
     params = {"search_query": query, "start": start, "max_results": size,
@@ -169,7 +176,12 @@ def _page(query: str, start: int, size: int) -> tuple[list[dict], int, int]:
             out.append(_parse_entry(entry, bare))
         else:
             old_style += 1
-    return out, old_style, raw
+    total_el = root.find(_OPENSEARCH_TOTAL)
+    try:
+        total = int((total_el.text or "").strip()) if total_el is not None else None
+    except ValueError:
+        total = None
+    return out, old_style, raw, total
 
 
 def search(query: str, since: Optional[str] = None, page_size: int = ARXIV_PAGE_SIZE,
@@ -179,13 +191,14 @@ def search(query: str, since: Optional[str] = None, page_size: int = ARXIV_PAGE_
     `query` is an arXiv `search_query` string (e.g. `all:"agent memory"`). The walk ends when a
     page holds an entry published before `since` (YYYY-MM-DD), when a page is shorter than
     `page_size`, or after `max_pages` pages; in the last case with no older entry seen,
-    `truncated` is set. Entries without a new-style `YYMM.NNNNN` id or without a `published`
+    `truncated` is set. A short page with `since` given and nothing older seen ends the walk as
+    complete only when the feed's total says so (`start + got >= total`); otherwise `short` is set. Entries without a new-style `YYMM.NNNNN` id or without a `published`
     date are counted in `dropped`, not returned. Each request waits for `_throttle`.
     Raises RuntimeError as `_page` does.
     """
     res = SearchResult()
     for page in range(max_pages):
-        entries, old_style, raw = _page(query, page * page_size, page_size)
+        entries, old_style, raw, total = _page(query, page * page_size, page_size)
         res.pages += 1
         res.read += raw
         if old_style:
@@ -197,7 +210,12 @@ def search(query: str, since: Optional[str] = None, page_size: int = ARXIV_PAGE_
                 continue
             res.entries.append(m)
             older = older or bool(since and m["published"] < since)
-        if older or raw < page_size:
+        if older:
+            return res
+        if raw < page_size:
+            start = page * page_size
+            if since and not (total is not None and start + raw >= total):
+                res.short = {"start": start, "got": raw, "total": total}
             return res
     res.truncated = True
     return res

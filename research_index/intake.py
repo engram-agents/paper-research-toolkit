@@ -22,7 +22,22 @@ def default_since() -> str:
     return (datetime.now(timezone.utc) - timedelta(days=7)).date().isoformat()
 
 
+ARXIV_GRAMMAR = ("arxiv: phrases joined by ' AND '; each phrase is searched in all fields as an "
+                 "exact phrase")
+
+
+def arxiv_search_query(text: str) -> str:
+    """The arXiv `search_query` for a topic's `arxiv` string (the research watch's translation):
+    split on the literal ' AND ', strip each part; a part with a space becomes `all:"<part>"`,
+    any other part `all:<part>`; the parts are joined by ' AND '."""
+    parts = [p.strip() for p in text.split(" AND ")]
+    return " AND ".join(f'all:"{p}"' if " " in p else f"all:{p}" for p in parts)
+
+
 def load_topics(path) -> list[dict]:
+    """Read the topics file: a JSON list of {name, why, openalex, arxiv}.
+    Grammar: arxiv: phrases joined by ' AND '; each phrase is searched in all fields as an exact phrase.
+    Refused: an arxiv value that is blank, has an empty phrase, or holds a double quote."""
     try:
         topics = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -35,6 +50,14 @@ def load_topics(path) -> list[dict]:
         for key in ("openalex", "arxiv"):
             if t.get(key) is not None and not isinstance(t[key], str):
                 raise CliError(f"topic {t['name']!r}: {key!r} must be a string")
+        if t.get("arxiv"):                  # "" and null mean "no arxiv query": fetch skips them
+            ax = t["arxiv"].strip()
+            if not ax or any(not p.strip() for p in f" {ax} ".split(" AND ")):
+                raise CliError(f"topic {t['name']!r}: the arxiv query is empty or has an empty "
+                               "phrase around AND")
+            if '"' in ax:
+                raise CliError(f"topic {t['name']!r}: the arxiv query must not contain a double "
+                               "quote (phrases are quoted for you)")
         if "," in (t.get("openalex") or ""):
             raise CliError(f"topic {t['name']!r}: the openalex query must not contain a comma "
                            "(a comma ends the OpenAlex filter value)")
@@ -90,7 +113,8 @@ def _fetch_openalex(seen: _Found, name: str, q: str, since: str):
             failures.append(failure)
     entry = {"got": len(works), "kept": len(works) - skipped, "count": count, "skipped": skipped}
     if skipped:
-        print(f"SKIPPED openalex [{name}]: {skipped} rows without a work id", file=sys.stderr)
+        print(f"SKIPPED openalex [{name}]: {skipped} {'row' if skipped == 1 else 'rows'} "
+              "without a work id", file=sys.stderr)
     shortfalls = []
     if count > len(works):
         print(f"TRUNCATED openalex [{name}]: {len(works)} of {count}", file=sys.stderr)
@@ -103,26 +127,31 @@ def _fetch_arxiv(seen: _Found, name: str, q: str, since: str):
     source: a failed call is a failure; entries without a usable id or date are dropped and
     counted by reason (an entry dated before `since` is the stop rule, not a drop); a walk ended
     by the page cap with nothing older than `since` seen is a shortfall."""
+    sent = arxiv_search_query(q)
     try:
-        res = _arxiv.search(q, since)
+        res = _arxiv.search(sent, since)
     except Exception as e:                     # any source failure is listed, never swallowed
         print(f"SOURCE FAILED arxiv [{name}]: {e}", file=sys.stderr)
         return ({"failed": True}, [], [{"source": "arxiv", "topic": name, "error": str(e)}])
     kept = [m for m in res.entries if m["published"] >= since]
     failures = []
     for m in kept:
-        failure = seen.ingest(resolve.record_from_arxiv(m), "arxiv", name, q)
+        failure = seen.ingest(resolve.record_from_arxiv(m), "arxiv", name, sent)
         if failure:
             failures.append(failure)
     entry = {"got": len(res.entries), "kept": len(kept), "pages": res.pages,
              "dropped": dict(res.dropped)}
     for reason, k in res.dropped.items():
-        print(f"SKIPPED arxiv [{name}]: {k} entries "
+        print(f"SKIPPED arxiv [{name}]: {k} {'entry' if k == 1 else 'entries'} "
               f"{_ARXIV_DROP_PHRASE.get(reason, reason)}", file=sys.stderr)
     shortfalls = []
     if res.truncated:
-        s = {"topic": name, "source": "arxiv", "got": res.read,
+        s = {"topic": name, "source": "arxiv", "kind": "truncated", "got": res.read,
              "at_least": _arxiv.ARXIV_MAX_PAGES * _arxiv.ARXIV_PAGE_SIZE}
+        print(shortfall_line(s), file=sys.stderr)
+        shortfalls.append(s)
+    if res.short:
+        s = {"topic": name, "source": "arxiv", "kind": "short page", **res.short}
         print(shortfall_line(s), file=sys.stderr)
         shortfalls.append(s)
     return entry, shortfalls, failures
@@ -133,6 +162,10 @@ _ARXIV_DROP_PHRASE = {_arxiv.DROP_OLD_STYLE_ID: "with an old-style id",
 
 
 def shortfall_line(s: dict) -> str:
+    if s.get("kind") == "short page":
+        total = "no total" if s["total"] is None else s["total"]
+        return (f"SHORT arxiv [{s['topic']}]: page at {s['start']} returned {s['got']} of "
+                f"{_arxiv.ARXIV_PAGE_SIZE}; the feed reports {total}")
     if s["source"] == "arxiv":
         return f"TRUNCATED arxiv [{s['topic']}]: {s['at_least']}+ in window, read {s['got']}"
     return f"TRUNCATED {s['source']} [{s['topic']}]: {s['got']} of {s['count']}"
@@ -212,7 +245,7 @@ def snowball(conn, seeds: list[str], depth: int, direction: str, limit_per_hop: 
             rec = resolve.resolve(s)
             wid = store.upsert_work(conn, rec)
             store.add_event(conn, wid, "discovered",
-                            {"source": "manual", "note": "snowball seed"}, by, run)
+                            {"source": "manual", "via": "snowball seed"}, by, run)
             seeds_added.append({"work_id": wid, "title": rec.get("title", "")})
     try:
         results = _snowball.snowball(seeds, depth=depth, direction=direction,

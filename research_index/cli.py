@@ -274,7 +274,8 @@ def build_parser() -> argparse.ArgumentParser:
            description="Query OpenAlex and arXiv for each topic and add the results. "
            "Exit status: 0 clean; 3 when any source failed or fell short (what was fetched is "
            "still written); 2 usage error. Skipped or dropped rows do not change it.")
-    s.add_argument("--topics", required=True, help="JSON list of {name, why, openalex, arxiv}")
+    s.add_argument("--topics", required=True, help="JSON list of {name, why, openalex, arxiv}; "
+                  + intake.ARXIV_GRAMMAR)
     s.add_argument("--since", help="YYYY-MM-DD (default: 7 days ago, UTC)")
     s.add_argument("--dry", action="store_true", help="fetch and report; write nothing")
     s = mk("snowball", cmd_snowball, help="citation-graph snowball from seed papers")
