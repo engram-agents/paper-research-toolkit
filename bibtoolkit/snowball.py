@@ -67,7 +67,7 @@ def snowball(seeds: list[str],
         except _openalex.OpenAlexError as e:
             print(f"WARN: cannot resolve seed '{s}': {e}", file=sys.stderr)
             continue
-        if not isinstance(w, dict) or not isinstance(w.get("id"), str):
+        if not _openalex.has_string_id(w):
             print(f"WARN: seed '{s}' came back without an id; skipping", file=sys.stderr)
             continue
         seed_works[w["id"]] = w

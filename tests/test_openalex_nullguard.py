@@ -140,8 +140,8 @@ def test_referenced_works_null_cases():
 def test_cited_by_and_batch_survive_null_response_parts(monkeypatch):
     pages = iter([{"results": [None, {"id": None, "title": None}], "meta": None}])
     monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: next(pages))
-    out = list(_openalex.cited_by("W1", max_results=10))
-    assert len(out) == 2 and all(isinstance(o["title"], str) for o in out)
+    # Both works lack a string id, so cited_by skips them (same rule as the batch).
+    assert list(_openalex.cited_by("W1", max_results=10)) == []
     for bad in (None, [], {"results": None}):
         monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: bad)
         assert _openalex.fetch_works_batch(["W1"]) == []
@@ -168,3 +168,26 @@ def test_arxiv_primary_category_without_term_is_empty_string(monkeypatch):
     monkeypatch.setattr(_arxiv.requests, "get", lambda *a, **k: R())
     meta = _arxiv.fetch_metadata("2501.13956")
     assert meta["primary_category"] == "" and meta["title"] == "T"
+
+
+def test_cited_by_skips_works_without_string_id(monkeypatch):
+    pages = iter([{"results": [
+        None, {"title": "A"}, {"id": None, "title": "B"}, {"id": 7, "title": "C"},
+        {"id": "https://openalex.org/W9", "title": "Good"}], "meta": None}])
+    monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: next(pages))
+    out = list(_openalex.cited_by("W1", max_results=10))
+    assert [o["title"] for o in out] == ["Good"]
+    assert out[0]["openalex_url"] == "https://openalex.org/W9"
+
+
+# ---- bool is not an int here ----
+
+def test_bool_year_is_none():
+    assert _openalex.work_summary({"publication_year": True})["year"] is None
+    assert _openalex.work_summary({"publication_year": False})["year"] is None
+
+
+def test_bool_cited_by_count_is_zero():
+    assert _openalex.work_summary({"cited_by_count": True})["cited_by_count"] == 0
+    assert _openalex.work_summary({"cited_by_count": False})["cited_by_count"] == 0
+    assert _openalex.work_summary({"cited_by_count": 4})["cited_by_count"] == 4

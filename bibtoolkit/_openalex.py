@@ -118,6 +118,11 @@ def _dict(x) -> dict:
     return x if isinstance(x, dict) else {}
 
 
+def has_string_id(w) -> bool:
+    """True for a dict work whose `id` is a str: callers key works by that id."""
+    return isinstance(w, dict) and isinstance(w.get("id"), str)
+
+
 def _str(x) -> str:
     """`x` if it is a str, else "" (a null or odd-typed value reads as empty)."""
     return x if isinstance(x, str) else ""
@@ -219,8 +224,9 @@ def cited_by(work_id: str, max_results: int = 200) -> Iterator[dict]:
         if not isinstance(results, list) or not results:
             break
         for w in results:
-            yield work_summary(w)
             fetched += 1
+            if has_string_id(w):
+                yield work_summary(w)
             if fetched >= max_results:
                 return
         cursor = _dict(data.get("meta")).get("next_cursor")
@@ -246,5 +252,5 @@ def fetch_works_batch(work_ids: list[str], chunk_size: int = 50) -> list[dict]:
         results = data.get("results")
         # Keep only dict works with a string id: callers index them by w["id"].
         out.extend(w for w in (results if isinstance(results, list) else [])
-                   if isinstance(w, dict) and isinstance(w.get("id"), str))
+                   if has_string_id(w))
     return out
