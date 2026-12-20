@@ -33,9 +33,10 @@ dev = [
 [project.scripts]
 bib-snowball = "bibtoolkit.snowball:main"
 bib-add = "bibtoolkit.add:main"
+ri = "research_index.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["bibtoolkit*"]
+include = ["bibtoolkit*", "research_index*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

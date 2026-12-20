@@ -75,6 +75,29 @@ Bibkey scheme (default):
 - DOI → `doi-{slug}`
 - OpenAlex → `oa-W12345`
 
+## research-index (preview)
+
+`ri` is a per-user local index of papers, installed with this package. It keeps one record per paper and an append-only log of events (discovered, cited, linked, read, dismissed). Current state is always computed from the events. A BibTeX file and an evidence manifest are outputs of the index.
+
+Papers are identified by aliases (DOI, arXiv id, OpenAlex id, url). The same paper under different id forms lands on one record; an arXiv DOI (`10.48550/arxiv.<id>`) also counts as the arXiv id. Two papers that only share a title are never merged; they are flagged as possibly the same.
+
+```bash
+ri add 2501.13956                       # resolve and add
+ri read 2501.13956 --depth full --notes "..." --link ref_1
+ri dismiss 10.1234/abc --reason "off topic"
+ri cite 2501.13956 --project paper-a    # bibkey defaults to bib-add's scheme
+ri link 2501.13956 ref_1 ref_2 --project paper-a
+ri show 2501.13956                      # work, aliases, full event history
+ri import-bib refs.bib --project paper-a --manifest refs.tsv
+ri bib --project paper-a --out refs.bib
+ri manifest --project paper-a --out refs.tsv
+ri stats
+```
+
+Every command takes `--json` and `--db PATH`. The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id.
+
+Storage: one SQLite file at `$RESEARCH_INDEX_HOME/index.db` (default `~/.research-index/index.db`). The data never lives in this repository.
+
 ## Architecture
 
 The toolkit is **ENGRAM-agnostic**: it operates on plain `.bib` files and the OpenAlex / arxiv APIs. ENGRAM-specific glue (e.g. `ev_id ↔ bibkey` manifests, ENGRAM evidence-node updates) lives in the ENGRAM project's own `tools/` directory and calls these CLIs.
