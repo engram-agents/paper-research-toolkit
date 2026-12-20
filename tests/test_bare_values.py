@@ -341,3 +341,103 @@ def test_c9d_plain_values_unchanged():
     assert e.fields == {"a": "x {y, z} w", "b": "q, r", "c": "2020", "d": "may",
                         "e": "1", "f": "ab # cd"}
     assert e.bare == frozenset({"c", "d", "f"}) and e.concat == frozenset()
+
+
+# ---- C11: parenthesis forms are refused, never dropped ----
+@pytest.mark.parametrize("head,counts", [
+    ('@string(foo = "Foo")\n', ["1 @string"]),
+    ('@STRING(foo = "Foo")\n@Preamble("x")\n', ["1 @string", "1 @preamble"]),
+    ('@string{a = "A"}\n@string(b = "B")\n', ["2 @string"]),
+    ('@preamble{"x"}\n@PREAMBLE ("y")\n', ["2 @preamble"]),
+])
+def test_c11a_paren_string_and_preamble_refused_like_brace_form(tmp_path, head, counts):
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    rc, out, err = _import(tmp_path, head + BARE.replace("a1", "b1"), db)
+    assert rc == 2
+    low = err.lower()
+    assert "lost" in low
+    for c in counts:
+        assert c in low, err
+    assert _counts(db) == before
+
+
+@pytest.mark.parametrize("opener,typ", [
+    ("@misc(k2,", "misc"),
+    ("@MISC (k2,", "misc"),
+    ("@article(\n  k2 ,", "article"),
+])
+def test_c11b_paren_entry_refused_naming_type_and_key(tmp_path, opener, typ):
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    text = BARE + "\n%s title = {T}, year = {2026})\n" % opener
+    rc, out, err = _import(tmp_path, text, db)
+    assert rc == 2
+    low = err.lower()
+    assert "parenthes" in low and "k2" in err and typ in low
+    assert _counts(db) == before
+
+
+def test_c11b_paren_entry_alone_is_refused_not_imported_as_zero(tmp_path):
+    db = str(tmp_path / "i.db")
+    rc, out, err = _import(tmp_path, "@misc(k2, title = {T}, year = {2026})\n", db)
+    assert rc == 2 and "k2" in err
+    assert _counts(db)["events"] == 0
+
+
+@pytest.mark.parametrize("text", [
+    "@misc{k3,\n  title = {T},\n  note = {see @misc(x)},\n  doi = {10.1234/in},\n}\n",
+    '@misc{k3,\n  title = {T},\n  note = "see @string(x) and @preamble(y)",\n'
+    "  doi = {10.1234/in},\n}\n",
+    "@comment(anything @misc(k4, title = {T}) at all)\n"
+    "@misc{k3,\n  title = {T},\n  doi = {10.1234/in},\n}\n",
+    "@comment{@misc(k4, title = {T})}\n"
+    "@misc{k3,\n  title = {T},\n  doi = {10.1234/in},\n}\n",
+])
+def test_c11_paren_text_inside_a_value_or_a_comment_is_not_refused(tmp_path, text):
+    db = str(tmp_path / "i.db")
+    rc, out, err = _import(tmp_path, text, db)
+    assert rc == 0, err
+    assert _counts(db)["works"] == 1
+
+
+def test_c11_parse_bib_does_not_raise_and_keeps_returning_brace_entries():
+    text = ('@string(foo = "Foo")\n@preamble("x")\n@misc(k2, title = {T}, year = {2026})\n'
+            '@misc{k1,\n  title = {One},\n}\n')
+    assert [e.key for e in _bibtex.parse_bib(text)] == ["k1"]
+
+
+# ---- C12: a `#` with no following part ----
+C12_CELLS = {
+    "newline_then_comma": "@misc{d1,\n  title = {T},\n  month = jan #\n  ,\n  year = {2026},\n}\n",
+    "close_brace_right_after": "@misc{d1,\n  title = {T},\n  month = jan #}\n",
+    "space_then_close_brace": "@misc{d1,\n  title = {T},\n  month = jan # }\n",
+    "newline_then_close_brace": "@misc{d1,\n  title = {T},\n  year = {2026},\n  month = jan #\n}\n",
+    "same_line_comma": "@misc{d1,\n  title = {T},\n  month = jan # ,\n  year = {2026},\n}\n",
+    "delimited_first": "@misc{d1,\n  month = {A} #\n  ,\n  title = {T},\n}\n",
+}
+
+
+@pytest.mark.parametrize("cell", sorted(C12_CELLS))
+def test_c12_dangling_hash_marks_the_field_unterminated(cell):
+    e = _entry(C12_CELLS[cell])  # parse_bib raises nothing
+    field = "month"
+    assert e.unterminated == frozenset({field}), (cell, e)
+
+
+@pytest.mark.parametrize("cell", sorted(C12_CELLS))
+def test_c12_dangling_hash_refused_store_unchanged(tmp_path, cell):
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    rc, out, err = _import(tmp_path, BARE.replace("a1", "b1") + "\n" + C12_CELLS[cell], db)
+    assert rc == 2
+    assert "d1" in err and "month" in err
+    assert _counts(db) == before
+
+
+def test_c12_a_complete_concatenation_is_not_marked():
+    e = _entry("@misc{d1,\n  month = jan # {x},\n  note = jan #\n   feb,\n}\n")
+    assert e.unterminated == frozenset()

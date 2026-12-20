@@ -102,12 +102,14 @@ def _scan_part(body: str, i: int) -> int:
     return j
 
 
-def _scan_value(body: str, start: int) -> tuple[int, int, int]:
+def _scan_value(body: str, start: int) -> tuple[int, int, int, bool]:
     """Read one field value, a `#` concatenation of parts, starting at `start`.
 
-    Returns (end, parts, first_end): `end` is where the expression stops (a `,` or the
-    end of the body lies outside every part there), `parts` the number of parts, and
-    `first_end` where the first part stops. `parts == -1` means a part never closes.
+    Returns (end, parts, first_end, dangling): `end` is where the expression stops (a `,`
+    or the end of the body lies outside every part there), `parts` the number of parts,
+    and `first_end` where the first part stops. `parts == -1` means a part never closes.
+    `dangling` is True when a `#` has no part after it (only whitespace, then a `,`, a `}`
+    or the end of the body): the expression is cut short there and `end` is before the `#`.
     """
     i = start
     first_end = -1
@@ -115,7 +117,7 @@ def _scan_value(body: str, start: int) -> tuple[int, int, int]:
     while True:
         e = _scan_part(body, i)
         if e == -1:
-            return len(body), -1, first_end
+            return len(body), -1, first_end, False
         parts += 1
         if first_end == -1:
             first_end = e
@@ -126,10 +128,10 @@ def _scan_value(body: str, start: int) -> tuple[int, int, int]:
             i = k + 1
             while i < len(body) and body[i] in " \t\n\r":
                 i += 1
-            if i >= len(body):
-                return e, parts, first_end
+            if i >= len(body) or body[i] in ",}":
+                return e, parts, first_end, True
             continue
-        return e, parts, first_end
+        return e, parts, first_end, False
 
 
 def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str], set[str]]:
@@ -139,7 +141,8 @@ def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str], set[st
     starts undelimited (a number, a macro name, or such a name `#`-joined to more parts,
     stored as the whole expression text), `concat` the fields whose value is a `#`
     concatenation starting with a braced or quoted part (only that first part is kept),
-    `unterminated` a field with a part that never closes (reading the entry stops there).
+    `unterminated` a field with a part that never closes (reading the entry stops there) or
+    a `#` with no part after it (reading goes on).
     """
     fields_out: dict[str, str] = {}
     bare: set[str] = set()
@@ -157,7 +160,11 @@ def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str], set[st
             value_start += 1
         if value_start >= len(body):
             break
-        end, parts, first_end = _scan_value(body, value_start)
+        end, parts, first_end, dangling = _scan_value(body, value_start)
+        if dangling:
+            # `jan #` with nothing after the `#`: not a value BibTeX can read, and not one
+            # `ri bib` could write back. Keep what precedes the `#` and let the caller refuse.
+            unterminated.add(name)
         if parts == -1:
             unterminated.add(name)
             break
@@ -180,7 +187,8 @@ def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str], set[st
     return fields_out, bare, concat, unterminated
 
 
-_AT_RE = re.compile(r"@(?P<type>[a-zA-Z]+)\s*\{")
+_AT_RE = re.compile(r"@(?P<type>[a-zA-Z]+)\s*(?P<open>[{(])")
+_PAREN_KEY_RE = re.compile(r"\(\s*(?P<key>[^,\s]+)\s*,")
 
 # Entry kinds with no fields of their own. `@comment` carries no meaning and is dropped
 # silently; `@string` and `@preamble` DO carry meaning the parser does not model (macro
@@ -188,16 +196,44 @@ _AT_RE = re.compile(r"@(?P<type>[a-zA-Z]+)\s*\{")
 _SKIPPED_TYPES = ("comment", "string", "preamble")
 
 
+def _find_matching_paren(text: str, open_pos: int) -> int:
+    """Index of the `)` closing the `(` at `open_pos`; parentheses inside braces do not
+    count. -1 if there is none."""
+    depth = braces = 0
+    for i in range(open_pos, len(text)):
+        ch = text[i]
+        if ch == "{":
+            braces += 1
+        elif ch == "}":
+            braces = max(0, braces - 1)
+        elif braces == 0:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+    return -1
+
+
 def scan_bib(text: str) -> tuple[list[BibEntry], dict[str, int]]:
     """Parse `text`; return (entries, skipped) where `skipped` counts the top-level
     `@string` / `@preamble` entries the parser does not model (type name lower-cased,
     only kinds that occur). `@comment` is not counted: it has no semantic content."""
-    entries, skipped, _ = scan_bib_report(text)
+    entries, skipped = scan_bib_report(text)[:2]
     return entries, skipped
 
 
-def scan_bib_report(text: str) -> tuple[list[BibEntry], dict[str, int], list[str]]:
-    """`scan_bib` plus `unclosed`: the keys of entries whose closing brace is never found.
+def scan_bib_report(
+    text: str,
+) -> tuple[list[BibEntry], dict[str, int], list[str], list[str]]:
+    """`scan_bib` plus `unclosed` and `paren`.
+
+    `unclosed` holds the keys of entries whose closing brace is never found.
+    `paren` describes each top-level entry written with parentheses (`@misc(k, ...)`),
+    which the parser does not read; the `@string(` and `@preamble(` forms are counted in
+    `skipped` like the brace forms. An `@word(` inside an entry's value is not at top
+    level and is never looked at.
 
     Such an entry (and everything after it) is dropped, as `parse_bib` always did for
     malformed input; a caller that must not lose data reads `unclosed` and refuses.
@@ -206,17 +242,25 @@ def scan_bib_report(text: str) -> tuple[list[BibEntry], dict[str, int], list[str
     entries: list[BibEntry] = []
     skipped: dict[str, int] = {}
     unclosed: list[str] = []
+    paren: list[str] = []
     pos = 0
     while pos < len(text):
         at = _AT_RE.search(text, pos)
         if not at:
             break
         entry_type = at.group("type").lower()
+        is_paren = at.group("open") == "("
         if entry_type in _SKIPPED_TYPES:
             if entry_type != "comment":
                 skipped[entry_type] = skipped.get(entry_type, 0) + 1
-            open_brace = at.end() - 1
-            close = _find_matching_brace(text, open_brace)
+            open_pos = at.end() - 1
+            close = (_find_matching_paren if is_paren else _find_matching_brace)(text, open_pos)
+            pos = (close + 1) if close != -1 else at.end()
+            continue
+        if is_paren:
+            km = _PAREN_KEY_RE.match(text, at.end() - 1)
+            paren.append(f"@{entry_type} {km.group('key')!r}" if km else f"@{entry_type}")
+            close = _find_matching_paren(text, at.end() - 1)
             pos = (close + 1) if close != -1 else at.end()
             continue
         m = _ENTRY_OPEN_RE.match(text, at.start())
@@ -244,7 +288,7 @@ def scan_bib_report(text: str) -> tuple[list[BibEntry], dict[str, int], list[str
             unterminated=frozenset(unterminated),
         ))
         pos = outer_close + 1
-    return entries, skipped, unclosed
+    return entries, skipped, unclosed, paren
 
 
 def parse_bib(text: str) -> list[BibEntry]:
