@@ -507,6 +507,12 @@ DIFF_CASES = {
     'paren_comment_then_paren_comment': (
         '@comment(a)\n@comment(b)\n@misc{k, title={T}}\n',
         [('k', 'misc', {'title': 'T'})]),
+    'comment_holds_paren_then_brace_entry': (
+        '@comment( @misc(z, title={x}) @misc{k, title={T}} )\n@misc{k2, title={U}}\n',
+        [('k', 'misc', {'title': 'T'}), ('k2', 'misc', {'title': 'U'})]),
+    'comment_holds_paren_entry_then_brace_on_later_line': (
+        '@comment(see @book(a, b) and\n@misc{k, title={T}}\n)\n',
+        [('k', 'misc', {'title': 'T'})]),
 }
 
 
@@ -555,6 +561,17 @@ def test_c15_brace_string_inside_a_paren_block_is_refused(tmp_path, name, counts
     assert rc == 2
     for c in counts:
         assert c in err.lower(), err
+    assert _counts(db) == before
+
+
+def test_c15_paren_entry_before_a_brace_entry_in_a_comment_is_refused_not_swallowed(tmp_path):
+    # the brace opener is NOT the first `@` in the block: a first-`@`-only check swallows it
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    rc, out, err = _import(tmp_path, DIFF_CASES["comment_holds_paren_then_brace_entry"][0], db)
+    assert rc == 2
+    assert "parenthes" in err.lower() and "'z'" in err
     assert _counts(db) == before
 
 
