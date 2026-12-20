@@ -82,7 +82,7 @@ def fetch_metadata(arxiv_id: str) -> Optional[dict]:
         "authors": authors,
         "abstract": (summary_el.text or "").strip() if summary_el is not None else "",
         "primary_category": (
-            primary_cat_el.get("term") if primary_cat_el is not None else ""
+            (primary_cat_el.get("term") or "") if primary_cat_el is not None else ""
         ),
         "published": (
             (published_el.text or "")[:10] if published_el is not None else ""

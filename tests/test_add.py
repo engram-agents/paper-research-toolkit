@@ -165,3 +165,53 @@ def test_add_paper_explicit_bibkey_override(monkeypatch):
         assert result["bibkey"] == "zep2025"
         text = bib_path.read_text()
         assert "@misc{zep2025," in text
+
+
+# ---- an OpenAlex work without an OpenAlex work id is not a work ----
+
+import pytest
+
+IDLESS_WORKS = [None, [], {"title": "Ghost"},
+                {"id": None, "ids": {"doi": "https://doi.org/10.1234/abc"}},
+                {"id": 3}, {"id": ""}, {"id": " "}, {"id": "garbage"},
+                {"id": "https://openalex.org/"}]
+
+
+@pytest.mark.parametrize("bad", IDLESS_WORKS, ids=repr)
+@pytest.mark.parametrize("bib_exists", [False, True])
+def test_add_paper_refuses_openalex_work_without_id(monkeypatch, bad, bib_exists):
+    monkeypatch.setattr("bibtoolkit.add._openalex.fetch_work", lambda _s: bad)
+    with tempfile.TemporaryDirectory() as tmp:
+        bib_path = Path(tmp) / "test.bib"
+        manifest_path = Path(tmp) / "test.manifest"
+        if bib_exists:
+            bib_path.write_bytes(b"@misc{old,\n  title = {Old},\n}\n")
+        before = bib_path.read_bytes() if bib_exists else None
+        result = add.add_paper("10.1234/abc", bib_path,
+                               manifest_path=manifest_path, evidence_id="ev_1", quiet=True)
+        assert result["status"] == "error"
+        assert "without an OpenAlex work id" in result["error"]
+        assert "10.1234/abc" in result["error"]
+        if bib_exists:
+            assert bib_path.read_bytes() == before
+        else:
+            assert not bib_path.exists()
+        assert not manifest_path.exists()
+
+
+def test_main_returns_2_for_openalex_work_without_id(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr("bibtoolkit.add._openalex.fetch_work", lambda _s: {"id": None})
+    bib = tmp_path / "x.bib"
+    rc = add.main(["10.1234/abc", "--bib", str(bib), "--quiet"])
+    assert rc == 2
+    assert "without an OpenAlex work id" in capsys.readouterr().err
+    assert not bib.exists()
+
+
+def test_add_paper_valid_openalex_work_still_added(monkeypatch, tmp_path):
+    work = {"id": "https://openalex.org/W123", "title": "Fine", "publication_year": 2024}
+    monkeypatch.setattr("bibtoolkit.add._openalex.fetch_work", lambda _s: work)
+    bib = tmp_path / "x.bib"
+    result = add.add_paper("10.1234/abc", bib, quiet=True)
+    assert result["status"] == "added"
+    assert "Fine" in bib.read_text()

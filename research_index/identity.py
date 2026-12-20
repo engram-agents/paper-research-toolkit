@@ -14,6 +14,8 @@ Identity contract (applied by `store.upsert_work`):
 import re
 from urllib.parse import urlsplit
 
+from bibtoolkit._openalex import WORK_ID_RE as _OPENALEX
+
 SCHEMES = ("doi", "arxiv", "openalex", "url")
 
 _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
@@ -21,7 +23,6 @@ _ARXIV_ID = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)")
 _ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
                         re.IGNORECASE)
 _ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$", re.IGNORECASE)
-_OPENALEX = re.compile(r"(?:^|openalex\.org/)(W\d+)\s*$")
 
 
 def normalize(scheme: str, value: str) -> str:

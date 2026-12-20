@@ -28,13 +28,16 @@ def resolve(raw: str) -> dict:
     if "doi" in schemes or "openalex" in schemes:
         seed = schemes.get("openalex") or schemes["doi"]
         try:
-            summary = _openalex.work_summary(_openalex.fetch_work(seed))
+            work = _openalex.fetch_work(seed)
         except _openalex.OpenAlexError as e:
             raise ResolveError(str(e)) from e
+        if not _openalex.has_work_id(work):
+            raise ResolveError(f"OpenAlex returned a work without an OpenAlex work id for {raw!r}")
+        summary = _openalex.work_summary(work)
         year = summary.get("year")
         return {"openalex": summary.get("openalex_id", ""), "doi": summary.get("doi", ""),
                 "arxiv": summary.get("arxiv_id", ""), "title": summary.get("title", ""),
                 "authors": summary.get("authors", []), "year": str(year) if year else "",
-                "venue": summary.get("venue", ""),
+                "abstract": summary.get("abstract", ""), "venue": summary.get("venue", ""),
                 "url": summary.get("landing_page") or summary.get("openalex_url", "")}
     raise ResolveError(f"cannot resolve {raw!r}: give an arXiv id, DOI or OpenAlex id")
