@@ -145,13 +145,20 @@ def test_f1_double_import_of_the_refusal_bib_is_idempotent_too(tmp_path):
 
 
 def test_f1_maybe_same_check_looks_in_either_order(tmp_path):
-    # the pair is recorded as (url owner, new work); the second import meets it as the
-    # strong-hit work W and the url owner V, i.e. the reverse role order
+    # A re-import meets its own pair in the same role order, so only a pair that an earlier
+    # rule recorded the other way round tells an either-order check from a one-order check:
+    # A and B share a title (pair recorded as (A, B)); then a record names A by doi and the
+    # url that B owns, so the shared-url rule would write (B, A).
     conn = _conn(tmp_path)
-    _import(conn, F1)
-    store.upsert_work(conn, {"doi": "10.2/bbb", "url": URL, "title": "B"})
-    store.upsert_work(conn, {"doi": "10.1/aaa", "url": URL, "title": "A"})
-    assert _count(conn, "maybe_same") == 1
+    a = store.upsert_work(conn, {"doi": "10.1/a", "title": "Same Title"})
+    b = store.upsert_work(conn, {"doi": "10.2/b", "title": "Same Title"})
+    store.upsert_work(conn, {"doi": "10.2/b", "url": URL, "title": "Same Title"})
+    assert _maybe(conn) == [(a, b, "same normalised title, no shared alias")]
+    notes = []
+    assert store.upsert_work(conn, {"doi": "10.1/a", "url": URL, "title": "Same Title"},
+                             notes=notes) == a
+    assert _maybe(conn) == [(a, b, "same normalised title, no shared alias")]
+    assert notes == []  # nothing newly recorded, so nothing to warn about
 
 
 # ---- F3: the project filter in _fold_linked ---------------------------------------------
