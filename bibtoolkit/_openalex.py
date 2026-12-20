@@ -207,6 +207,9 @@ def cited_by(work_id: str, max_results: int = 200) -> Iterator[dict]:
     """Yield Work summaries for papers that cite `work_id` (forward).
 
     work_id format: 'W12345' or full URL.
+
+    `max_results` counts every fetched work, including id-less ones that are
+    skipped, so a caller can receive fewer than `max_results` results.
     """
     if work_id.startswith("http"):
         # Extract just the W12345 part

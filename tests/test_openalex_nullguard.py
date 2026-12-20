@@ -191,3 +191,20 @@ def test_bool_cited_by_count_is_zero():
     assert _openalex.work_summary({"cited_by_count": True})["cited_by_count"] == 0
     assert _openalex.work_summary({"cited_by_count": False})["cited_by_count"] == 0
     assert _openalex.work_summary({"cited_by_count": 4})["cited_by_count"] == 4
+
+
+# ---- resolve refuses a fetched work that has no string id ----
+
+BAD_WORKS = [None, [], {"title": "Ghost"}, {"title": "Ghost", "id": None},
+             {"title": "Ghost", "id": 3}]
+
+
+@pytest.mark.parametrize("bad", BAD_WORKS, ids=repr)
+@pytest.mark.parametrize("raw", ["10.1234/abc", "W123"])
+def test_resolve_refuses_work_without_string_id(monkeypatch, bad, raw):
+    from research_index import resolve
+    monkeypatch.setattr(resolve._openalex, "fetch_work", lambda s: bad)
+    with pytest.raises(resolve.ResolveError) as ei:
+        resolve.resolve(raw)
+    assert "without an id" in str(ei.value)
+    assert raw in str(ei.value)

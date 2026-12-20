@@ -14,7 +14,7 @@ def _mock(monkeypatch):
         "arxiv_id": "2501.13956", "title": "Zep Paper", "authors": ["A B"],
         "abstract": "abs", "primary_category": "cs.AI",
         "published": "2025-01-23", "updated": "2025-01-24", "comment": ""})
-    monkeypatch.setattr(resolve._openalex, "fetch_work", lambda s: {"seed": s})
+    monkeypatch.setattr(resolve._openalex, "fetch_work", lambda s: {"seed": s, "id": "https://openalex.org/W42"})
     monkeypatch.setattr(resolve._openalex, "work_summary", lambda w: {
         "openalex_id": "W42", "doi": "10.1234/xyz", "arxiv_id": "", "title": "OA Paper",
         "year": 2024, "authors": ["C D"], "venue": "V", "openalex_url": "u",
@@ -43,3 +43,20 @@ def test_add_cite_link_stats(tmp_path, monkeypatch, capsys):
 def test_unknown_id_errors(tmp_path, capsys):
     assert cli.main(["read", "2501.99999", "--db", str(tmp_path / "i.db")]) != 0
     assert "ERROR" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", [None, {"title": "Ghost", "id": None}, {"title": "Ghost", "id": 3}],
+                         ids=repr)
+def test_add_refuses_idless_openalex_work(tmp_path, monkeypatch, capsys, bad):
+    import sqlite3
+    monkeypatch.setattr(resolve._openalex, "fetch_work", lambda s: bad)
+    db = str(tmp_path / "i.db")
+    for _ in range(2):
+        assert cli.main(["add", "10.1234/abc", "--db", db]) == 2
+    err = capsys.readouterr().err
+    lines = [l for l in err.splitlines() if l.startswith("ERROR:")]
+    assert len(lines) == 2 and all("without an id" in l for l in lines)
+    conn = sqlite3.connect(db)
+    for table in ("works", "aliases", "events", "maybe_same"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+    conn.close()
