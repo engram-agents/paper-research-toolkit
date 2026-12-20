@@ -169,3 +169,41 @@ def test_append_partial_dedup():
         assert text.count("@misc{existing,") == 1
         assert text.count("@misc{new1,") == 1
         assert text.count("@misc{new2,") == 1
+
+
+def test_render_entry_escape_false_writes_values_verbatim():
+    """escape=False keeps source-form values as stored; the default still escapes."""
+    e = _bibtex.BibEntry(entry_type="misc", key="k",
+                         fields={"title": r"R\&D {{BERT}}", "note": "ev_test_1"})
+    verbatim = _bibtex.render_entry(e, escape=False)
+    assert r"{R\&D {{BERT}}}" in verbatim
+    assert "{ev_test_1}" in verbatim
+    escaped = _bibtex.render_entry(e)
+    assert r"ev\_test\_1" in escaped
+    assert escaped == _bibtex.render_entry(e, escape=True)
+
+
+def test_render_verbatim_keeps_empty_field_and_default_skips_it():
+    src = "@misc{k,\n  title = {T},\n  note  = {},\n}\n"
+    e = _bibtex.parse_bib(src)[0]
+    assert e.fields == {"title": "T", "note": ""}
+    back = _bibtex.parse_bib(_bibtex.render_entry(e, escape=False))[0]
+    assert back.fields == e.fields
+    assert "note" not in _bibtex.parse_bib(_bibtex.render_entry(e))[0].fields
+
+
+def test_bib_add_path_never_escapes_url_doi_eprint():
+    e = _bibtex.BibEntry(entry_type="misc", key="k", fields={
+        "title": "a_b", "url": "https://example.org/a_b", "doi": "10.1/x_y",
+        "eprint": "cs_AI/1", "note": "n_1"})
+    out = _bibtex.render_entry(e)
+    assert r"{a\_b}" in out and r"{n\_1}" in out
+    assert "{https://example.org/a_b}" in out
+    assert "{10.1/x_y}" in out and "{cs_AI/1}" in out
+
+
+def test_escape_field_contract():
+    assert _bibtex.VERBATIM_FIELDS == frozenset({"url", "doi", "eprint"})
+    assert _bibtex.escape_field("URL", " a_b\n&c ") == "a_b &c"
+    assert _bibtex.escape_field("Doi", "x_y") == "x_y"
+    assert _bibtex.escape_field("title", "a_b") == r"a\_b"

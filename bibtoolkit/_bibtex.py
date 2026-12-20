@@ -169,6 +169,20 @@ def _escape(value: str) -> str:
     return text.strip()
 
 
+# Fields BibTeX styles typeset verbatim (a backslash would be printed and break the
+# link). Never escaped. Single source of truth: `escape_field` below.
+VERBATIM_FIELDS = frozenset({"url", "doi", "eprint"})
+
+
+def escape_field(name: str, value: str) -> str:
+    """Escape `value` for field `name`; url/doi/eprint (case-insensitive) pass through."""
+    if name.lower() in VERBATIM_FIELDS:
+        if value is None:
+            return ""
+        return value.replace("\n", " ").replace("\r", " ").strip()
+    return _escape(value)
+
+
 # Field render order — only fields in this list are emitted, in this order.
 _FIELD_ORDER = [
     "author", "title", "year", "month",
@@ -180,8 +194,15 @@ _FIELD_ORDER = [
 ]
 
 
-def render_entry(entry: BibEntry, indent: str = "  ") -> str:
-    """Render a BibEntry to canonical multi-line form."""
+def render_entry(entry: BibEntry, indent: str = "  ", *, escape: bool = True) -> str:
+    """Render a BibEntry to canonical multi-line form.
+
+    With `escape=False` the field values are written exactly as stored (they are
+    already in BibTeX source form, e.g. as `parse_bib` returns them).
+    """
+    def esc(name: str, v: str) -> str:
+        return escape_field(name, v) if escape else v
+
     lines = [f"@{entry.entry_type}{{{entry.key},"]
     # Width-padded field names for visual alignment.
     field_width = max(
@@ -191,16 +212,16 @@ def render_entry(entry: BibEntry, indent: str = "  ") -> str:
     field_width = max(field_width, 12)  # minimum column width
     seen = set()
     for fname in _FIELD_ORDER:
-        if fname in entry.fields and entry.fields[fname]:
+        if fname in entry.fields and (entry.fields[fname] or not escape):
             seen.add(fname)
-            value = _escape(entry.fields[fname])
+            value = esc(fname, entry.fields[fname])
             padded = fname.ljust(field_width)
             lines.append(f"{indent}{padded} = {{{value}}},")
     # Emit any extra fields not in the canonical order, in insertion order.
     for fname, fvalue in entry.fields.items():
-        if fname in seen or not fvalue:
+        if fname in seen or (not fvalue and escape):
             continue
-        value = _escape(fvalue)
+        value = esc(fname, fvalue)
         padded = fname.ljust(field_width)
         lines.append(f"{indent}{padded} = {{{value}}},")
     lines.append("}")
