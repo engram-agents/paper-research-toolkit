@@ -75,7 +75,40 @@ def read_manifest(text: str) -> list[tuple[int, list[str]]]:
 def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                by: str, run: str) -> dict:
     """Import entries (and manifest links) in ONE transaction. Raises on any refusal."""
-    entries = _bibtex.parse_bib(bib_text)
+    entries, skipped, unclosed, paren, nokey = _bibtex.scan_bib_report(bib_text)
+    if skipped:
+        found = " and ".join(f"{n} @{k}" for k, n in sorted(skipped.items()))
+        raise ImportRefused(f"the file holds {found} entries, which `ri` does not model: their "
+                            "definitions would be lost from the exported bib (import refused, "
+                            "nothing written)")
+    if paren:
+        raise ImportRefused("an entry delimited by parentheses is not read, so it would be "
+                            "lost from the exported bib (import refused, nothing written; "
+                            "write it with braces): " + "; ".join(paren))
+    bad = [f"{e.key!r} field {f!r}" for e in entries for f in sorted(e.unterminated)]
+    bad += [f"{k!r} (the entry is never closed)" for k in unclosed]
+    if bad:
+        raise ImportRefused("a value holds a { or \" that is never closed, or a # with nothing "
+                            "after it, so the entry cannot be read (import refused, "
+                            "nothing written): "
+                            + "; ".join(bad))
+    cat = [f"{e.key!r} field {f!r}" for e in entries for f in sorted(e.concat)]
+    if cat:
+        raise ImportRefused("a field value is a # concatenation that starts with a braced or "
+                            "quoted part, which cannot be kept (import refused, nothing "
+                            "written): " + "; ".join(cat))
+    if nokey:
+        raise ImportRefused("an entry has no key or no fields, so it cannot be read (import "
+                            "refused, nothing written): " + "; ".join(nokey))
+    lost = [f"{e.key!r}: {t!r}" for e in entries for t in e.unread]
+    if lost:
+        raise ImportRefused("an entry holds text that is not part of a field (a name with no "
+                            "`=`, text after a value), which would be lost from the exported bib "
+                            "(import refused, nothing written): " + "; ".join(lost))
+    repeats = [f"{e.key!r} field {f!r}" for e in entries for f in sorted(e.repeated)]
+    if repeats:
+        raise ImportRefused("a field is written more than once in an entry, and only the last "
+                            "one is kept (import refused, nothing written): " + "; ".join(repeats))
     rows = read_manifest(manifest_text) if manifest_text is not None else []
     seen_keys, dup_keys = set(), []
     for e in entries:
@@ -141,14 +174,17 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                     f"evidence rows are left out of `ri manifest` until the manifest is "
                     f"re-imported, which relinks them to work {wid}")
             if before and before[0] == wid:
-                if before[1]["entry_type"] == e.entry_type and before[1]["fields"] == e.fields:
+                if (before[1]["entry_type"] == e.entry_type and before[1]["fields"] == e.fields
+                        and sorted(before[1].get("bare_fields", [])) == sorted(e.bare)):
                     continue  # unchanged since the last import: write nothing
             else:
                 store.add_event(conn, wid, "discovered",
                                 {"source": "bib-import", "project": project}, by, run)
-            store.add_event(conn, wid, "cited", {"project": project, "bibkey": e.key,
-                                                 "entry_type": e.entry_type,
-                                                 "fields": e.fields}, by, run)
+            cited = {"project": project, "bibkey": e.key, "entry_type": e.entry_type,
+                     "fields": e.fields}
+            if e.bare:  # absent means none: an event written before this key renders braced
+                cited["bare_fields"] = sorted(e.bare)
+            store.add_event(conn, wid, "cited", cited, by, run)
         state = linked_state(conn, project)
         cited_by_work = _keys_by_work(current_citations(conn, project))
         for _, r in rows:
@@ -183,7 +219,8 @@ def current_citations(conn, project: str) -> dict[str, tuple[int, dict]]:
 def render_bib(conn, project: str) -> str:
     cites = current_citations(conn, project)
     chunks = [_bibtex.render_entry(
-        _bibtex.BibEntry(d["entry_type"], key, d["fields"]), escape=False) + "\n"
+        _bibtex.BibEntry(d["entry_type"], key, d["fields"],
+                         bare=frozenset(d.get("bare_fields", ()))), escape=False) + "\n"
               for key, (_, d) in sorted(cites.items())]
     return "\n".join(chunks)
 
@@ -293,7 +330,9 @@ def entry_from_work(conn, work_id: int, bibkey: str = "") -> tuple[str, dict]:
         fields.update(eprint=al["arxiv"], archiveprefix="arXiv")
     if al.get("doi"):
         fields["doi"] = al["doi"]
-    # Invariant: a `cited` event always holds BibTeX SOURCE form (as parse_bib returns it).
+    # Invariant: a `cited` event always holds BibTeX SOURCE form (as parse_bib returns it):
+    # `fields` holds the values, and `bare_fields` (absent = none) names the ones that are
+    # undelimited in the source, which `ri bib` writes without braces.
     # Stored metadata is plain text, so escape it here, once, at store time; `ri bib`
     # then renders the stored fields verbatim. This is used only for a work with NO `cited`
     # event at all; a work that was ever cited reuses that event's source form
@@ -310,4 +349,7 @@ def entry_for_cite(conn, work_id: int, bibkey: str = "") -> tuple[str, dict]:
     if row is None:
         return entry_from_work(conn, work_id, bibkey)
     d = json.loads(row[0])
-    return bibkey or d["bibkey"], {"entry_type": d["entry_type"], "fields": dict(d["fields"])}
+    entry = {"entry_type": d["entry_type"], "fields": dict(d["fields"])}
+    if d.get("bare_fields"):
+        entry["bare_fields"] = list(d["bare_fields"])
+    return bibkey or d["bibkey"], entry

@@ -63,7 +63,9 @@ def build_entry_from_arxiv(meta: dict, bibkey: str, evidence_id: str) -> _bibtex
         "url": f"https://arxiv.org/abs/{meta.get('arxiv_id', '')}",
         "note": _note(evidence_id, meta.get("comment", "")),
     }
-    return _bibtex.BibEntry(entry_type="misc", key=bibkey, fields=fields)
+    # month is a macro name (jan..dec): written bare so a BibTeX style expands it
+    bare = frozenset({"month"}) if fields["month"] else frozenset()
+    return _bibtex.BibEntry(entry_type="misc", key=bibkey, fields=fields, bare=bare)
 
 
 def build_entry_from_openalex(summary: dict, bibkey: str, evidence_id: str) -> _bibtex.BibEntry:
