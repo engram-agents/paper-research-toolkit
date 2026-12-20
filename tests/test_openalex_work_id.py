@@ -1,5 +1,7 @@
 """One rule for "is this a work": it carries an id that names an OpenAlex work."""
 
+import inspect
+
 import pytest
 
 from bibtoolkit import _openalex
@@ -28,3 +30,9 @@ def test_has_string_id_is_gone():
 
 def test_identity_shares_the_work_id_pattern():
     assert identity._OPENALEX is _openalex.WORK_ID_RE
+
+
+def test_identity_does_not_compile_its_own_work_id_pattern():
+    # re.compile caches by pattern text, so a textual copy would still be the same object
+    # and the `is` check above could not see it. Read the source as well.
+    assert "W\\d" not in inspect.getsource(identity)
