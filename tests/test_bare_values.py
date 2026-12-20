@@ -9,6 +9,7 @@ import pytest
 from bibtoolkit import _bibtex, add
 from research_index import bibio, store
 
+from . import _main_bibtex_b2398550 as oracle
 from .ri_fakes import run_cli
 
 pytestmark = pytest.mark.usefixtures("ri_env")
@@ -754,3 +755,49 @@ def test_c16_refusals_come_after_the_existing_ones(tmp_path):
     text = '@string{a = "b"}\n' + C16_CASES["c_duplicate_field"][0]
     rc, out, err = _import(tmp_path, text, db)
     assert rc == 2 and "@string" in err.lower() and "'k'" not in err
+
+
+# ---- C24: a `"` inside braces does not close a quoted value ----
+C24_TEXT = '@misc{k,\n  title = "x {", note = "y }",\n  year = 2020\n}\n'
+C24_FIELDS = {"title": 'x {", note = "y }', "year": "2020"}
+
+
+def test_c24_quote_inside_braces_does_not_close_a_quoted_value():
+    es = _bibtex.parse_bib(C24_TEXT)
+    assert len(es) == 1 and es[0].key == "k"
+    assert es[0].fields == C24_FIELDS
+    assert es[0].bare == frozenset({"year"})
+
+
+def test_c24_frozen_main_reads_the_same_text_differently():
+    es = oracle.parse_bib(C24_TEXT)
+    assert len(es) == 1 and es[0].key == "k"
+    assert es[0].fields == {"title": "x {", "note": "y }", "year": "2020"}
+
+
+def test_c24_import_accepts_it_and_bib_out_round_trips(tmp_path):
+    db = str(tmp_path / "i.db")
+    rc, out, err = _import(tmp_path, C24_TEXT, db)
+    assert rc == 0, err
+    es = _bibtex.parse_bib(_bib_out(db))
+    assert len(es) == 1 and es[0].key == "k"
+    assert es[0].fields == C24_FIELDS
+    assert es[0].bare == frozenset({"year"})
+
+
+# ---- C25: a bare token ends at a newline (main's rule) ----
+C25_TEXT = "@misc{k,\n  month = may\n  year = 2020,\n}\n"
+
+
+def test_c25_bare_token_ends_at_a_newline():
+    es = _bibtex.parse_bib(C25_TEXT)
+    assert len(es) == 1 and es[0].key == "k"
+    assert es[0].fields == {"month": "may", "year": "2020"}
+    assert es[0].bare == frozenset({"month", "year"})
+    assert es[0].unread == ()
+
+
+def test_c25_frozen_main_gives_the_same_fields():
+    es = oracle.parse_bib(C25_TEXT)
+    assert len(es) == 1
+    assert es[0].fields == {"month": "may", "year": "2020"}
