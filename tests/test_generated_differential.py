@@ -1,6 +1,8 @@
-"""C20 as a generated differential: for ANY text, every key that main's `parse_bib` reads
-(the frozen oracle `_main_bibtex_b2398550`) is either read by this branch's `parse_bib` too,
-or the scan reports something `ri import-bib` refuses. Seeded, stdlib `random` only."""
+"""C20 as a two-way generated differential: for ANY text, the keys this branch's `parse_bib`
+reads are exactly the keys main's `parse_bib` reads (the frozen oracle
+`_main_bibtex_b2398550`), or `ri import-bib` refuses the text and leaves the store unchanged.
+Neither direction may differ silently: no key main reads may be lost, and no key main hides
+may be read. Seeded, stdlib `random` only."""
 
 import random
 import time
@@ -122,9 +124,13 @@ def _refuses(text):
 
 def check_c20(text):
     """None when C20 holds for `text`, else a description of the violation."""
-    missing = _keys(oracle.parse_bib, text) - _keys(_bibtex.parse_bib, text)
-    if missing and not _refuses(text):
-        return f"keys {sorted(missing)} read by main are lost and the import is not refused"
+    main_keys = _keys(oracle.parse_bib, text)
+    branch_keys = _keys(_bibtex.parse_bib, text)
+    missing = main_keys - branch_keys
+    extra = branch_keys - main_keys
+    if (missing or extra) and not _refuses(text):
+        return (f"keys read by main but missing here: {sorted(missing)}; keys read here but "
+                f"hidden by main: {sorted(extra)}; and the import is not refused")
     return None
 
 
@@ -138,7 +144,7 @@ def test_c21_the_generator_is_deterministic():
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_c20_every_key_main_reads_is_read_or_the_import_is_refused(seed):
+def test_c20_branch_keys_equal_main_keys_or_the_import_is_refused(seed):
     bad = []
     for i in range(PER_SEED):
         text = _Gen(seed, i).text()
@@ -152,7 +158,7 @@ def test_c21_the_generated_files_reach_the_paths_that_matter():
     """The generator is not vacuous: over all files it produces each of the situations the
     invariant is about (counts are of the files, from this branch's own scan)."""
     seen = dict(main_keys=0, brace_in_paren_block=0, brace_in_brace_block=0, paren_entry=0,
-                nokey=0, string=0, lost_without_report=0, crlf=0)
+                nokey=0, string=0, crlf=0)
     t0 = time.time()
     for seed in SEEDS:
         for i in range(PER_SEED):
@@ -168,4 +174,46 @@ def test_c21_the_generated_files_reach_the_paths_that_matter():
             if "@comment{" in text.lower() and "@misc{" in text:
                 seen["brace_in_brace_block"] += 1
     assert time.time() - t0 < 10
-    assert all(v >= 50 for k, v in seen.items() if k != "lost_without_report"), seen
+    assert all(v >= 50 for v in seen.values()), seen
+
+
+def _stored_keys(text):
+    """Import `text` into an in-memory store the way `ri import-bib` does; the cited bibkeys, or
+    None when the import is refused."""
+    conn = store.connect(":memory:")
+    try:
+        bibio.import_bib(conn, text, "p", None, "t", "r")
+    except bibio.ImportRefused:
+        return None
+    return set(bibio.current_citations(conn, "p"))
+
+
+C22_CELLS = [
+    "@comment{note, @misc{dead, title={x}}}\n@misc{k, title={y}}\n",
+    "@comment{@misc{dead, title={x}}}\n@misc{k, title={y}}\n",
+]
+
+
+@pytest.mark.parametrize("text", C22_CELLS)
+def test_c22_a_closed_key_shaped_brace_block_hides_its_inner_entry(text):
+    """Exactly as main does: the inner `dead` is inside a closed block, so it is not an entry."""
+    assert sorted(_keys(oracle.parse_bib, text)) == ["k"]
+    assert sorted(_keys(_bibtex.parse_bib, text)) == ["k"]
+    stored = _stored_keys(text)
+    assert stored is not None, "the import was refused"
+    assert "k" in stored and "dead" not in stored, stored
+
+
+def test_c23_an_unclosed_comment_block_reads_the_entry_after_it_as_main_does():
+    text = "@comment{@misc{k17, title={x}}\n@misc{k2, title={y}}\n"
+    assert sorted(_keys(oracle.parse_bib, text)) == ["k2"]
+    assert sorted(_keys(_bibtex.parse_bib, text)) == ["k2"]
+
+
+def test_c22_a_string_block_hides_its_inner_entry_and_the_file_is_refused():
+    """Same hiding as the @comment cells; but this PR refuses every file holding an @string
+    (ri does not model them), so the import is refused with the store unchanged."""
+    text = "@string{s, @misc{dead, title={x}}}\n@misc{k, title={y}}\n"
+    assert sorted(_keys(oracle.parse_bib, text)) == ["k"]
+    assert sorted(_keys(_bibtex.parse_bib, text)) == ["k"]
+    assert _refuses(text)
