@@ -16,6 +16,7 @@ from research_index import identity
     {"id": "https://api.openalex.org/W1"}, {"id": "openalex.org/W1"},
     {"id": "https://example.org/W123"}, {"id": "notW123"}, {"id": "xW1"},
     {"id": "https://openalex.org/works/W1"},
+    {"id": "W123abc"}, {"id": "https://openalexXorg/W1"}, {"id": "w123"},
 ], ids=repr)
 def test_has_work_id_false(w):
     assert _openalex.has_work_id(w) is False

@@ -32,6 +32,7 @@ def test_normalize_forms():
     "https://notopenalex.org/W1", "https://evil.com/openalex.org/W1",
     "https://api.openalex.org/W1", "openalex.org/W1", "https://example.org/W123",
     "notW123", "xW1", "https://openalex.org/works/W1",
+    "W123abc", "https://openalexXorg/W1", "w123",
 ])
 def test_normalize_openalex_refuses_foreign_forms(v):
     assert identity.normalize("openalex", v) == ""
