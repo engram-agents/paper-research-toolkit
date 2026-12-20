@@ -96,6 +96,8 @@ ri stats
 
 A `linked` event with no project is about the paper itself, so it appears in the manifest of every project that cites that paper. "Append-only" means no `ri` code path updates or deletes events and the schema refuses UPDATE and DELETE; it is not a defence against someone writing to the SQLite file directly. The `url`, `doi` and `eprint` fields are written verbatim, braces included, because BibTeX styles typeset them verbatim.
 
+`import-bib` keeps undelimited BibTeX values undelimited (`month = may`, `year = 2020`), and `bib-add` writes `month` that way, because `{may}` is the literal text and not the month macro. It refuses a file that holds an `@string` or `@preamble` entry, or a value that is a `#` concatenation starting with a braced or quoted part (`"x" # jan`), because `ri bib` could not write those back; nothing is written. A quoted `"..."` value comes back braced, which BibTeX treats the same.
+
 Every command takes `--json` and `--db PATH`. The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id whose current state differs from the row. A row with only the `evidence_id` and `bibkey` columns is read with an empty url and title and is written back with all four columns.
 
 Storage: one SQLite file at `$RESEARCH_INDEX_HOME/index.db` (default `~/.research-index/index.db`). The data never lives in this repository.

@@ -33,6 +33,14 @@ class BibEntry:
     key: str
     fields: dict[str, str] = field(default_factory=dict)
     raw: str = ""  # original source text, for round-tripping
+    # Lower-case names of the fields written undelimited in the source (`year = 2020`,
+    # `month = may`). A bare value is a number or a macro name a BibTeX style expands, so it
+    # must be written back bare: `{may}` is the literal string, not the macro.
+    bare: frozenset[str] = frozenset()
+    # Fields whose source value is a `#` concatenation that STARTS with a braced or quoted
+    # part. The parser keeps only that first part, so these cannot round-trip; `parse_bib`
+    # records them and leaves the refusal to the caller.
+    concat: frozenset[str] = frozenset()
 
 
 def _find_matching_brace(text: str, open_pos: int) -> int:
@@ -60,9 +68,15 @@ _FIELD_RE = re.compile(
 )
 
 
-def _parse_fields(body: str) -> dict[str, str]:
-    """Parse the fields section of a BibTeX entry body (between key, and })."""
+def _parse_fields(body: str) -> tuple[dict[str, str], set[str], set[str]]:
+    """Parse the fields section of a BibTeX entry body (between key, and }).
+
+    Returns (fields, bare, concat): `bare` names the undelimited fields, `concat` the
+    fields whose value is a `#` concatenation starting with a braced or quoted part.
+    """
     fields_out: dict[str, str] = {}
+    bare: set[str] = set()
+    concat: set[str] = set()
     i = 0
     while i < len(body):
         m = _FIELD_RE.search(body, i)
@@ -76,6 +90,7 @@ def _parse_fields(body: str) -> dict[str, str]:
         if value_start >= len(body):
             break
         delim = body[value_start]
+        is_bare = False
         if delim == "{":
             close = _find_matching_brace(body, value_start)
             if close == -1:
@@ -95,28 +110,54 @@ def _parse_fields(body: str) -> dict[str, str]:
                 j += 1
             value = body[value_start:j].strip()
             i = j
+            is_bare = True
+        if not is_bare:
+            k = i
+            while k < len(body) and body[k] in " \t\n\r":
+                k += 1
+            if k < len(body) and body[k] == "#":
+                concat.add(name)
         # Skip trailing comma
         while i < len(body) and body[i] in ", \t\n\r":
             i += 1
         fields_out[name] = value.strip()
-    return fields_out
+        if is_bare and value.strip():
+            bare.add(name)
+        else:
+            bare.discard(name)
+    return fields_out, bare, concat
 
 
-def parse_bib(text: str) -> list[BibEntry]:
-    """Parse a BibTeX text into a list of BibEntry."""
+_AT_RE = re.compile(r"@(?P<type>[a-zA-Z]+)\s*\{")
+
+# Entry kinds with no fields of their own. `@comment` carries no meaning and is dropped
+# silently; `@string` and `@preamble` DO carry meaning the parser does not model (macro
+# definitions, TeX), so `scan_bib` counts them for a caller that must not lose them.
+_SKIPPED_TYPES = ("comment", "string", "preamble")
+
+
+def scan_bib(text: str) -> tuple[list[BibEntry], dict[str, int]]:
+    """Parse `text`; return (entries, skipped) where `skipped` counts the top-level
+    `@string` / `@preamble` entries the parser does not model (type name lower-cased,
+    only kinds that occur). `@comment` is not counted: it has no semantic content."""
     entries: list[BibEntry] = []
+    skipped: dict[str, int] = {}
     pos = 0
     while pos < len(text):
-        m = _ENTRY_OPEN_RE.search(text, pos)
-        if not m:
+        at = _AT_RE.search(text, pos)
+        if not at:
             break
-        entry_type = m.group("type").lower()
-        # Skip @comment / @string / @preamble — we don't model these.
-        if entry_type in ("comment", "string", "preamble"):
-            # Find the matching close brace and continue.
-            open_brace = text.find("{", m.start())
-            close = _find_matching_brace(text, open_brace) if open_brace != -1 else -1
-            pos = (close + 1) if close != -1 else m.end()
+        entry_type = at.group("type").lower()
+        if entry_type in _SKIPPED_TYPES:
+            if entry_type != "comment":
+                skipped[entry_type] = skipped.get(entry_type, 0) + 1
+            open_brace = at.end() - 1
+            close = _find_matching_brace(text, open_brace)
+            pos = (close + 1) if close != -1 else at.end()
+            continue
+        m = _ENTRY_OPEN_RE.match(text, at.start())
+        if not m:
+            pos = at.end()
             continue
         key = m.group("key")
         # Find the entry's outer { ... } range
@@ -126,16 +167,23 @@ def parse_bib(text: str) -> list[BibEntry]:
             break
         # Body is everything after `key,` up to (but not including) outer_close
         body = text[m.end():outer_close]
-        fields_dict = _parse_fields(body)
+        fields_dict, bare, concat = _parse_fields(body)
         raw = text[m.start():outer_close + 1]
         entries.append(BibEntry(
             entry_type=entry_type,
             key=key,
             fields=fields_dict,
             raw=raw,
+            bare=frozenset(bare),
+            concat=frozenset(concat),
         ))
         pos = outer_close + 1
-    return entries
+    return entries, skipped
+
+
+def parse_bib(text: str) -> list[BibEntry]:
+    """Parse a BibTeX text into a list of BibEntry."""
+    return scan_bib(text)[0]
 
 
 def parse_bib_file(path: Path) -> list[BibEntry]:
@@ -203,6 +251,12 @@ def render_entry(entry: BibEntry, indent: str = "  ", *, escape: bool = True) ->
     def esc(name: str, v: str) -> str:
         return escape_field(name, v) if escape else v
 
+    def render_value(name: str, v: str) -> str:
+        # a bare field (a number or a macro name) is written without delimiters, as parsed
+        if name.lower() in entry.bare and v and v.strip():
+            return v.strip()
+        return "{" + esc(name, v) + "}"
+
     lines = [f"@{entry.entry_type}{{{entry.key},"]
     # Width-padded field names for visual alignment.
     field_width = max(
@@ -214,16 +268,16 @@ def render_entry(entry: BibEntry, indent: str = "  ", *, escape: bool = True) ->
     for fname in _FIELD_ORDER:
         if fname in entry.fields and (entry.fields[fname] or not escape):
             seen.add(fname)
-            value = esc(fname, entry.fields[fname])
+            value = render_value(fname, entry.fields[fname])
             padded = fname.ljust(field_width)
-            lines.append(f"{indent}{padded} = {{{value}}},")
+            lines.append(f"{indent}{padded} = {value},")
     # Emit any extra fields not in the canonical order, in insertion order.
     for fname, fvalue in entry.fields.items():
         if fname in seen or (not fvalue and escape):
             continue
-        value = esc(fname, fvalue)
+        value = render_value(fname, fvalue)
         padded = fname.ljust(field_width)
-        lines.append(f"{indent}{padded} = {{{value}}},")
+        lines.append(f"{indent}{padded} = {value},")
     lines.append("}")
     return "\n".join(lines)
 
