@@ -147,9 +147,60 @@ def test_notes_table_fed_by_events_trigger(tmp_path):
                     {"on_target": True, "rank": None, "why": "pangolin relevance", "topic": "x"})
     store.add_event(conn, wid, "read", {"depth": "full", "notes": "tapir notes"})
     store.add_event(conn, wid, "read", {"depth": "skim", "notes": ""})        # empty: not indexed
-    store.add_event(conn, wid, "dismissed", {"reason": "capybara"})           # not a reader note
+    store.add_event(conn, wid, "dismissed", {"reason": "capybara"})           # indexed since round 2
     conn.commit()
     assert len(_hits(conn, "pangolin", "fts_notes")) == 1
     assert len(_hits(conn, "tapir", "fts_notes")) == 1
-    assert _hits(conn, "capybara", "fts_notes") == []
+    assert len(_hits(conn, "capybara", "fts_notes")) == 1
+    assert conn.execute("SELECT COUNT(*) FROM fts_notes_docsize").fetchone()[0] == 3
+
+
+def test_add_note_and_dismiss_reason_are_indexed(tmp_path):
+    conn = store.connect(tmp_path / "i.db")
+    wid = store.upsert_work(conn, {"title": "T", "doi": "10.1/a"})
+    store.add_event(conn, wid, "discovered", {"source": "manual", "note": "ocelot lead"})
+    store.add_event(conn, wid, "discovered", {"source": "fetch", "topics": ["x"]})   # no note
+    store.add_event(conn, wid, "dismissed", {"reason": "wombat reason"})
+    conn.commit()
+    assert len(_hits(conn, "ocelot", "fts_notes")) == 1
+    assert len(_hits(conn, "wombat", "fts_notes")) == 1
     assert conn.execute("SELECT COUNT(*) FROM fts_notes_docsize").fetchone()[0] == 2
+
+
+def test_search_finds_a_word_only_in_an_add_note(ri_env):
+    from .ri_fakes import add_work, run_cli
+    db = str(ri_env / "i.db")
+    conn = store.connect(db)
+    wid = add_work(conn, "Plain", source="manual")
+    store.add_event(conn, wid, "discovered", {"source": "manual", "note": "ocelot lead"})
+    conn.commit()
+    conn.close()
+    rc, out, err = run_cli("search", "ocelot", "--db", db)
+    assert rc == 0 and out.startswith(f"{wid}\t") and "[notes]" in out
+
+
+def test_search_finds_a_word_only_in_a_dismiss_reason(ri_env):
+    from .ri_fakes import add_work, run_cli
+    db = str(ri_env / "i.db")
+    conn = store.connect(db)
+    wid = add_work(conn, "Plain")
+    conn.close()
+    rc, out, err = run_cli("dismiss", wid, "--reason", "wombat reason", "--db", db)
+    assert rc == 0, err
+    rc, out, err = run_cli("search", "wombat", "--db", db)
+    assert rc == 0 and out.startswith(f"{wid}\t") and "[notes]" in out
+
+
+def test_v1_migration_backfills_add_notes_and_dismiss_reasons(tmp_path):
+    p = tmp_path / "v1.db"
+    _v1_file(p)
+    c = sqlite3.connect(str(p))
+    for kind, data in (("discovered", {"source": "manual", "note": "ocelot lead"}),
+                       ("dismissed", {"reason": "wombat reason"})):
+        c.execute("INSERT INTO events (work_id, kind, at, by, run, data_json) VALUES "
+                  "(1, ?, 't', 'x', 'r', ?)", (kind, json.dumps(data)))
+    c.commit()
+    c.close()
+    conn = store.connect(p)
+    assert _hits(conn, "ocelot", "fts_notes") and _hits(conn, "wombat", "fts_notes")
+    assert _hits(conn, "lemur", "fts_notes")                # the read note is still there

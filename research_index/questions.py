@@ -2,6 +2,7 @@
 
 import random
 import sqlite3
+import unicodedata
 
 from . import store
 from .errors import CliError
@@ -28,7 +29,7 @@ def stage_of(state: dict) -> str:
 def fts_query(text: str) -> str:
     """Quote every whitespace-separated term as an FTS5 string (a `"` doubled), so user text is
     only ever data to MATCH, never query syntax. Terms are ANDed."""
-    terms = (text or "").replace("\x00", "").split()
+    terms = "".join(" " if unicodedata.category(c) == "Cc" else c for c in text or "").split()
     if not terms:
         raise CliError("empty search query")
     return " ".join('"' + t.replace('"', '""') + '"' for t in terms)
@@ -92,27 +93,32 @@ def weights(rows: list[dict]) -> dict[int, float]:
     return {r["work_id"]: (1.0 / r["rank"] if r["rank"] is not None else floor) for r in rows}
 
 
-def _recently_shown(conn) -> set[int]:
+def _recent_draws(conn) -> dict[int, int]:
+    """work_id -> how many draws ago it was last shown (1 = the previous draw), over the last
+    RECENT_DRAWS draws that recorded a `shown` event."""
     runs = [r[0] for r in conn.execute(
         "SELECT run FROM events WHERE kind='shown' GROUP BY run "
         "ORDER BY MAX(event_id) DESC LIMIT ?", (RECENT_DRAWS,))]
-    if not runs:
-        return set()
-    marks = ",".join("?" * len(runs))
-    return {r[0] for r in conn.execute(
-        f"SELECT DISTINCT work_id FROM events WHERE kind='shown' AND run IN ({marks})", runs)}
+    ago: dict[int, int] = {}
+    for i, run in enumerate(runs, 1):
+        for (wid,) in conn.execute(
+                "SELECT DISTINCT work_id FROM events WHERE kind='shown' AND run=?", (run,)):
+            ago.setdefault(wid, i)
+    return ago
 
 
 def surprise(conn, n: int, seed: int, run: str, by: str = "") -> dict:
-    """Draw up to `n` backlog papers: weighted by rank, spread over topics (a topic repeats only
-    after every topic that still has candidates has been used), none shown in the last
-    RECENT_DRAWS draws. Records one `shown` event per pick. Does not commit."""
+    """Draw `min(n, backlog size)` backlog papers. Fresh papers (not shown in the last
+    RECENT_DRAWS draws) come first: weighted by rank and spread over topics (a topic repeats
+    only after every topic that still has candidates has been used). If fewer than `n` are
+    fresh, the draw is topped up from the recently shown papers, the one shown longest ago
+    first, ties broken by the same seeded RNG (topic spread does not apply). So a draw is empty
+    only when the backlog is. Records one `shown` event per pick. Does not commit."""
     rng = random.Random(seed)
     rows = backlog(conn)
     w = weights(rows)
-    recent = _recently_shown(conn)
-    pool = sorted((r for r in rows if r["work_id"] not in recent), key=lambda r: r["work_id"])
-    skipped = len(rows) - len(pool)
+    ago = _recent_draws(conn)
+    pool = sorted((r for r in rows if r["work_id"] not in ago), key=lambda r: r["work_id"])
     picks, used = [], set()
     while pool and len(picks) < n:
         topics = {r["topic"] for r in pool}
@@ -121,13 +127,21 @@ def surprise(conn, n: int, seed: int, run: str, by: str = "") -> dict:
             used, fresh = set(), topics
         cand = [r for r in pool if r["topic"] in fresh]
         pick = rng.choices(cand, weights=[w[r["work_id"]] for r in cand])[0]
-        picks.append(pick)
+        picks.append({**pick, "repeat": False, "shown_draws_ago": None})
         pool.remove(pick)
         used.add(pick["topic"])
+    n_fresh = len(picks)
+    if len(picks) < n:
+        recent = sorted((r for r in rows if r["work_id"] in ago), key=lambda r: r["work_id"])
+        # longest ago first; equal ages ordered by the seeded RNG
+        again = sorted(((-ago[r["work_id"]], rng.random(), r["work_id"], r) for r in recent),
+                       key=lambda t: t[:3])
+        for _, _, _, r in again[:n - len(picks)]:
+            picks.append({**r, "repeat": True, "shown_draws_ago": ago[r["work_id"]]})
     for p in picks:
         store.add_event(conn, p["work_id"], "shown", {"seed": seed, "draw": run}, by, run)
-    return {"seed": seed, "draw": run, "requested": n, "picks": picks,
-            "backlog": len(rows), "skipped_recently_shown": skipped}
+    return {"seed": seed, "draw": run, "requested": n, "picks": picks, "backlog": len(rows),
+            "fresh": n_fresh, "repeats": len(picks) - n_fresh}
 
 
 # ---------------- funnel ----------------

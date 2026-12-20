@@ -10,6 +10,7 @@ abstract, primary category, published date, updated date, comment field
 import re
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
 from typing import Optional
 
 import requests
@@ -120,16 +121,34 @@ def fetch_metadata(arxiv_id: str) -> Optional[dict]:
     return _parse_entry(entry, bare)
 
 
-def search(query: str, max_results: int = 40) -> list[dict]:
-    """Search arXiv (newest submissions first). Returns the `fetch_metadata` dict per entry.
+# `search` reads this many entries per request, at most this many requests.
+ARXIV_PAGE_SIZE = 40
+ARXIV_MAX_PAGES = 5
 
-    `query` is an arXiv `search_query` string (e.g. `all:"agent memory"`). Entries whose id is
-    not a new-style `YYMM.NNNNN` id are skipped. Raises RuntimeError on a network error, a
-    non-200 status or a throttled (non-XML) response: a silent empty list would read as
-    "nothing new".
-    """
+DROP_OLD_STYLE_ID = "old-style id"
+DROP_NO_DATE = "no published date"
+
+
+@dataclass
+class SearchResult:
+    """What `search` read. `entries` are `fetch_metadata` dicts, newest first, and include any
+    entry dated before `since` (the entry that ended the walk). `dropped` counts, by reason,
+    entries that could not be used. `read` counts every entry the feed returned. `truncated` is
+    True when the page cap stopped the walk with nothing older than `since` seen: more entries
+    in the window may exist."""
+    entries: list = field(default_factory=list)
+    dropped: dict = field(default_factory=dict)
+    read: int = 0
+    pages: int = 0
+    truncated: bool = False
+
+
+def _page(query: str, start: int, size: int) -> tuple[list[dict], int, int]:
+    """One request. Returns (usable entries, entries dropped for an old-style id, raw entry
+    count). Raises RuntimeError on a network error, a non-200 status or a throttled (non-XML)
+    response: a silent empty list would read as "nothing new"."""
     headers = {"User-Agent": _config.user_agent()}
-    params = {"search_query": query, "max_results": max_results,
+    params = {"search_query": query, "start": start, "max_results": size,
               "sortBy": "submittedDate", "sortOrder": "descending"}
     _throttle()
     try:
@@ -141,10 +160,44 @@ def search(query: str, max_results: int = 40) -> list[dict]:
     root = _root(resp.text or "")
     if root is None:
         raise RuntimeError("arxiv API returned unparseable XML")
-    out = []
+    out, old_style, raw = [], 0, 0
     for entry in root.findall("atom:entry", _NS):
+        raw += 1
         id_el = entry.find("atom:id", _NS)
         bare = normalize_arxiv_id((id_el.text or "") if id_el is not None else "")
         if bare:
             out.append(_parse_entry(entry, bare))
-    return out
+        else:
+            old_style += 1
+    return out, old_style, raw
+
+
+def search(query: str, since: Optional[str] = None, page_size: int = ARXIV_PAGE_SIZE,
+           max_pages: int = ARXIV_MAX_PAGES) -> SearchResult:
+    """Search arXiv, newest submissions first, page by page (`start` = 0, page_size, ...).
+
+    `query` is an arXiv `search_query` string (e.g. `all:"agent memory"`). The walk ends when a
+    page holds an entry published before `since` (YYYY-MM-DD), when a page is shorter than
+    `page_size`, or after `max_pages` pages; in the last case with no older entry seen,
+    `truncated` is set. Entries without a new-style `YYMM.NNNNN` id or without a `published`
+    date are counted in `dropped`, not returned. Each request waits for `_throttle`.
+    Raises RuntimeError as `_page` does.
+    """
+    res = SearchResult()
+    for page in range(max_pages):
+        entries, old_style, raw = _page(query, page * page_size, page_size)
+        res.pages += 1
+        res.read += raw
+        if old_style:
+            res.dropped[DROP_OLD_STYLE_ID] = res.dropped.get(DROP_OLD_STYLE_ID, 0) + old_style
+        older = False
+        for m in entries:
+            if not m["published"]:
+                res.dropped[DROP_NO_DATE] = res.dropped.get(DROP_NO_DATE, 0) + 1
+                continue
+            res.entries.append(m)
+            older = older or bool(since and m["published"] < since)
+        if older or raw < page_size:
+            return res
+    res.truncated = True
+    return res

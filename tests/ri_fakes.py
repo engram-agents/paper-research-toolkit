@@ -5,6 +5,8 @@ import itertools
 import json
 from contextlib import redirect_stderr, redirect_stdout
 
+import pytest
+
 from research_index import cli, store
 
 _counter = itertools.count(1)
@@ -16,6 +18,14 @@ def run_cli(*argv):
     with redirect_stdout(out), redirect_stderr(err):
         rc = cli.main([str(a) for a in argv])
     return rc, out.getvalue(), err.getvalue()
+
+
+def help_text(*argv):
+    """The `--help` output of `ri <argv>`, whitespace collapsed to single spaces."""
+    out = io.StringIO()
+    with redirect_stdout(out), pytest.raises(SystemExit):
+        cli.main([*map(str, argv), "--help"])
+    return " ".join(out.getvalue().split())
 
 
 def run_json(*argv):

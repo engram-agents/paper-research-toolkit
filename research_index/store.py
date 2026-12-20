@@ -35,10 +35,11 @@ BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 SCHEMA_VERSION = 2
 
 # Version 2: `fts` is an external-content index over `works`, `fts_notes` indexes what the
-# reader wrote (triage `why`, read `notes`). Triggers keep both in step, so neither can drift
+# reader wrote (triage `why`, read `notes`, `ri add --note`, `ri dismiss --reason`). Triggers keep both in step, so neither can drift
 # from the rows it indexes. Version 1 declared an `fts` table that nothing ever wrote to.
 # Statements, not a script: the whole step runs inside one transaction.
-_NOTE_FIELDS = (("triaged", "why"), ("read", "notes"))
+_NOTE_FIELDS = (("triaged", "why"), ("read", "notes"), ("discovered", "note"),
+               ("dismissed", "reason"))
 _FTS_STATEMENTS = [
     "DROP TRIGGER IF EXISTS works_fts_ai",
     "DROP TRIGGER IF EXISTS works_fts_au",

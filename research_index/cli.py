@@ -28,6 +28,11 @@ def _out(args, obj, text: str) -> None:
     print(json.dumps(obj, indent=2, sort_keys=True) if args.json else text)
 
 
+def _at_least_one(value, flag):
+    if value is not None and value < 1:
+        raise CliError(f"{flag} must be at least 1, got {value}")
+
+
 def _emit(args, conn, wid, kind, data):
     store.add_event(conn, wid, kind, data, args.by, args.run)
 
@@ -158,9 +163,13 @@ def cmd_fetch(args, conn):
     res = intake.fetch(conn, topics, args.since or intake.default_since(), args.run, args.by,
                        args.dry)
     _out(args, res, intake.fetch_text(res))
+    return intake.exit_code(res)
 
 
 def cmd_snowball(args, conn):
+    _at_least_one(args.depth, "--depth")
+    _at_least_one(args.limit_per_hop, "--limit-per-hop")
+    _at_least_one(args.top, "--top")
     res = intake.snowball(conn, args.seeds, args.depth, args.direction, args.limit_per_hop,
                           args.top, args.run, args.by)
     conn.commit()
@@ -189,6 +198,7 @@ def cmd_triage_import(args, conn):
 
 
 def cmd_search(args, conn):
+    _at_least_one(args.limit, "--limit")
     if args.stage and args.stage not in questions.STAGES:
         raise CliError(f"--stage must be one of {', '.join(questions.STAGES)}")
     rows = questions.search(conn, args.query, args.topic, args.stage, args.limit)
@@ -198,6 +208,7 @@ def cmd_search(args, conn):
 
 
 def cmd_backlog(args, conn):
+    _at_least_one(args.limit, "--limit")
     rows = questions.backlog(conn, args.topic)[:args.limit]
     _out(args, {"backlog": rows}, "\n".join(
         f"{r['work_id']}\t{r['rank'] if r['rank'] is not None else '-'}\t{r['topic']}\t"
@@ -205,15 +216,21 @@ def cmd_backlog(args, conn):
 
 
 def cmd_surprise(args, conn):
+    _at_least_one(args.n, "--n")
     seed = args.seed if args.seed is not None else secrets.randbelow(2 ** 31)
     res = questions.surprise(conn, args.n, seed, args.run, args.by)
     conn.commit()
-    lines = [f"seed {seed}"] + [f"{p['work_id']}\t{p['topic']}\t{p['title']}\t{p['url']}"
-                                for p in res["picks"]]
-    if len(res["picks"]) < args.n:
-        lines.append(f"{len(res['picks'])} of {args.n}: the backlog holds {res['backlog']}, "
-                     f"{res['skipped_recently_shown']} skipped as recently shown "
-                     "(in the last 4 draws)")
+    def line(p):
+        text = f"{p['work_id']}\t{p['topic']}\t{p['title']}\t{p['url']}"
+        if p["repeat"]:
+            ago = p["shown_draws_ago"]
+            text += f"\tagain (shown {ago} draw{'s' * (ago != 1)} ago)"
+        return text
+
+    lines = [f"seed {seed}"] + [line(p) for p in res["picks"]]
+    if res["picks"]:
+        lines.append(f"{len(res['picks'])} of {args.n}: {res['fresh']} fresh, "
+                     f"{res['repeats']} repeats; the backlog holds {res['backlog']}")
     _out(args, res, "\n".join(lines))
 
 
@@ -253,7 +270,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = mk("manifest", cmd_manifest, help="render a project's evidence manifest")
     s.add_argument("--project", required=True); s.add_argument("--out")
     mk("stats", cmd_stats, help="counts of works, aliases, events, and the funnel")
-    s = mk("fetch", cmd_fetch, help="query OpenAlex and arXiv for each topic and add the results")
+    s = mk("fetch", cmd_fetch, help="query OpenAlex and arXiv for each topic and add the results",
+           description="Query OpenAlex and arXiv for each topic and add the results. "
+           "Exit status: 0 clean; 3 when any source failed or fell short (what was fetched is "
+           "still written); 2 usage error. Skipped or dropped rows do not change it.")
     s.add_argument("--topics", required=True, help="JSON list of {name, why, openalex, arxiv}")
     s.add_argument("--since", help="YYYY-MM-DD (default: 7 days ago, UTC)")
     s.add_argument("--dry", action="store_true", help="fetch and report; write nothing")
@@ -272,13 +292,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = mkt("export", cmd_triage_export, help="untriaged papers discovered in a run, as JSONL")
     s.add_argument("--run", required=True, dest="target_run")
-    s = mkt("import", cmd_triage_import, help="record triage verdicts (all or nothing)")
+    s = mkt("import", cmd_triage_import, help="record triage verdicts (all or nothing)",
+            description="Record triage verdicts (all or nothing). A rank must be unique per "
+            "file, not across imports. A paper already triaged cannot be triaged again in this "
+            "phase (export and import both refuse it): there is no re-triage path.")
     s.add_argument("file"); s.add_argument("--run", required=True, dest="target_run")
     s = mk("search", cmd_search, help="full-text search of titles, abstracts and your notes")
-    s.add_argument("query"); s.add_argument("--topic"); s.add_argument("--stage")
+    s.add_argument("query")
+    s.add_argument("--topic", help="only works discovered under this topic, or whose triage "
+                   "topic it is")
+    s.add_argument("--stage")
     s.add_argument("--limit", type=int, default=20)
     s = mk("backlog", cmd_backlog, help="on-target papers not yet read or dismissed")
-    s.add_argument("--topic"); s.add_argument("--limit", type=int, default=None)
+    s.add_argument("--topic", help="only works whose triage topic is this (discovery topics "
+                   "do not count)")
+    s.add_argument("--limit", type=int, default=None)
     s = mk("surprise", cmd_surprise, help="draw a few backlog papers, spread over topics")
     s.add_argument("--n", type=int, default=3); s.add_argument("--seed", type=int)
     return p
@@ -289,8 +317,7 @@ def main(argv=None) -> int:
     args.run = uuid.uuid4().hex[:12]
     conn = store.connect(args.db or default_db())
     try:
-        args.fn(args, conn)
-        return 0
+        return args.fn(args, conn) or 0
     except (CliError, store.IdentityConflict, resolve.ResolveError, ValueError) as e:
         conn.rollback()
         print(f"ERROR: {e}", file=sys.stderr)

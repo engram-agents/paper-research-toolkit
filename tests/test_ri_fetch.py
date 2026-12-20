@@ -7,7 +7,7 @@ import pytest
 from bibtoolkit import _arxiv, _openalex
 from research_index import store
 
-from .ri_fakes import arxiv_meta, counts, oa_work, run_cli, run_json
+from .ri_fakes import arxiv_meta, counts, help_text, oa_work, run_cli, run_json
 
 
 @pytest.fixture
@@ -27,12 +27,12 @@ def api(monkeypatch):
             raise v
         return v
 
-    def search(query, max_results=40):
+    def search(query, since=None, **kw):
         a.ax_calls.append(query)
         v = a.ax.get(query, [])
         if isinstance(v, Exception):
             raise v
-        return v
+        return _arxiv.SearchResult(entries=v, read=len(v), pages=1)
 
     monkeypatch.setattr(_openalex, "search_works", search_works)
     monkeypatch.setattr(_arxiv, "search", search)
@@ -81,7 +81,7 @@ def test_refound_work_gets_a_new_discovered_event_and_is_not_new(tmp_path, api):
 def test_t8_truncated_openalex_reports_on_stderr_and_in_json(tmp_path, api):
     api.oa["q"] = ([oa_work(n, f"Paper {n}") for n in range(1, 201)], 350)
     rc, out, err = fetch(tmp_path, T("topicA", "q"), extra=("--json",))
-    assert rc == 0
+    assert rc == 3
     assert "TRUNCATED openalex [topicA]: 200 of 350" in err
     assert json.loads(out)["shortfalls"] == [
         {"topic": "topicA", "source": "openalex", "got": 200, "count": 350}]
@@ -98,7 +98,7 @@ def test_t8_source_failure_is_listed_and_the_run_continues(tmp_path, api):
     api.ax["qa"] = RuntimeError("arxiv throttled")
     api.oa["qb"] = ([oa_work(5, "Survivor")], 1)
     rc, out, err = fetch(tmp_path, T("A", "qa", "qa"), T("B", "qb"), extra=("--json",))
-    assert rc == 0
+    assert rc == 3
     assert "SOURCE FAILED openalex [A]: boom" in err
     assert "SOURCE FAILED arxiv [A]: arxiv throttled" in err
     res = json.loads(out)
@@ -109,7 +109,7 @@ def test_t8_source_failure_is_listed_and_the_run_continues(tmp_path, api):
 def test_failure_is_in_text_output_too(tmp_path, api):
     api.oa["q"] = _openalex.OpenAlexError("down")
     rc, out, err = fetch(tmp_path, T("A", "q"))
-    assert rc == 0 and "SOURCE FAILED openalex [A]: down" in out
+    assert rc == 3 and "SOURCE FAILED openalex [A]: down" in out
 
 
 def test_t9_same_paper_from_both_sources_is_one_work_with_both_topics(tmp_path, api):
@@ -199,6 +199,174 @@ def test_identity_conflict_is_reported_and_the_run_continues(tmp_path, api):
     conn.close()
     api.oa["q"] = ([oa_work(2, "Both", doi="10.1/x"), oa_work(3, "Fine")], 2)
     rc, out, err = fetch(tmp_path, T("A", "q"), extra=("--json",))
-    assert rc == 0 and "SKIPPED" in err
+    assert rc == 3 and "SKIPPED" in err
     res = json.loads(out)
     assert res["new"] == 1 and len(res["failures"]) == 1
+
+
+# ---------------- round 2: arXiv paging, exit status, reporting what was dropped ----------------
+
+IN, OLD = "2026-02-01", "2025-12-01"
+
+
+class ArxivHttp:
+    """Fake arXiv over HTTP. `pages` maps `start` to a list of (arxiv_id_or_raw, published)."""
+
+    def __init__(self):
+        self.pages, self.starts, self.params = {}, [], []
+        self.n = 0
+
+    def entry(self, published, aid=None):
+        self.n += 1
+        return (aid or f"2601.{self.n:05d}", published)
+
+    def full_page(self, published=IN):
+        return [self.entry(published) for _ in range(_arxiv.ARXIV_PAGE_SIZE)]
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.params.append(dict(params))
+        self.starts.append(params.get("start", 0))
+        rows = self.pages.get(params.get("start", 0), [])
+
+        class R:
+            status_code = 200
+            text = ("<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'>" + "".join(
+                f"<entry><id>http://arxiv.org/abs/{aid}v1</id>"
+                + (f"<published>{pub}T00:00:00Z</published>" if pub else "")
+                + f"<title>T {aid}</title><summary>S</summary></entry>" for aid, pub in rows)
+                + "</feed>")
+        return R()
+
+
+@pytest.fixture
+def ax(monkeypatch):
+    h = ArxivHttp()
+    monkeypatch.setattr(_arxiv.requests, "get", h.get)
+    monkeypatch.setattr(_arxiv, "_throttle", lambda: None)
+    return h
+
+
+def test_arxiv_pages_until_an_entry_older_than_since(tmp_path, ax):
+    size = _arxiv.ARXIV_PAGE_SIZE
+    ax.pages = {0: ax.full_page(), size: ax.full_page(), 2 * size: ax.full_page(),
+                3 * size: ax.full_page()[:-1] + [ax.entry(OLD)]}
+    rc, out, err = fetch(tmp_path, T("A", "", "q"), extra=("--json",))
+    assert rc == 0, err
+    res = json.loads(out)
+    assert ax.starts == [0, size, 2 * size, 3 * size]
+    assert res["new"] == 4 * size - 1 and res["shortfalls"] == [] and "TRUNCATED" not in err
+    assert all(p["sortBy"] == "submittedDate" and p["sortOrder"] == "descending"
+               and p["max_results"] == size for p in ax.params)
+
+
+def test_arxiv_only_full_in_window_pages_stops_at_the_cap_and_reports_it(tmp_path, ax):
+    size, cap = _arxiv.ARXIV_PAGE_SIZE, _arxiv.ARXIV_MAX_PAGES
+    assert (size, cap) == (40, 5)
+    ax.pages = {i * size: ax.full_page() for i in range(cap + 3)}
+    rc, out, err = fetch(tmp_path, T("A", "", "q"), extra=("--json",))
+    assert len(ax.starts) == cap
+    assert "TRUNCATED arxiv [A]: 200+ in window, read 200" in err
+    res = json.loads(out)
+    assert [(s["source"], s["topic"]) for s in res["shortfalls"]] == [("arxiv", "A")]
+    assert res["new"] == cap * size
+    assert rc == 3
+
+
+def test_arxiv_truncation_line_is_in_the_text_output_too(tmp_path, ax):
+    size, cap = _arxiv.ARXIV_PAGE_SIZE, _arxiv.ARXIV_MAX_PAGES
+    ax.pages = {i * size: ax.full_page() for i in range(cap)}
+    rc, out, err = fetch(tmp_path, T("A", "", "q"))
+    assert "TRUNCATED arxiv [A]: 200+ in window, read 200" in out and rc == 3
+
+
+def test_arxiv_short_first_page_is_one_call_and_no_shortfall(tmp_path, ax):
+    ax.pages = {0: [ax.entry(IN) for _ in range(7)]}
+    rc, out, err = fetch(tmp_path, T("A", "", "q"), extra=("--json",))
+    assert ax.starts == [0] and rc == 0 and json.loads(out)["shortfalls"] == []
+    assert json.loads(out)["new"] == 7
+
+
+def test_arxiv_full_last_page_with_an_older_entry_is_not_a_truncation(tmp_path, ax):
+    size, cap = _arxiv.ARXIV_PAGE_SIZE, _arxiv.ARXIV_MAX_PAGES
+    ax.pages = {i * size: ax.full_page() for i in range(cap - 1)}
+    ax.pages[(cap - 1) * size] = ax.full_page()[:-1] + [ax.entry(OLD)]
+    rc, out, err = fetch(tmp_path, T("A", "", "q"), extra=("--json",))
+    assert len(ax.starts) == cap and rc == 0 and json.loads(out)["shortfalls"] == []
+
+
+def test_arxiv_dropped_entries_are_reported_in_text_and_on_stderr(tmp_path, ax):
+    ax.pages = {0: [ax.entry(IN), ax.entry(IN, aid="hep-th/9901001"), ax.entry(""),
+                    ax.entry(IN, aid="cs/0501001"), ax.entry(OLD)]}
+    rc, out, err = fetch(tmp_path, T("A", "", "q"))
+    assert rc == 0, err
+    assert "arxiv 1 (3 dropped: 2 old-style id, 1 no published date)" in out
+    assert "SKIPPED arxiv [A]: 2 entries with an old-style id" in err
+    assert "SKIPPED arxiv [A]: 1 entries without a published date" in err
+
+
+def test_arxiv_entries_older_than_since_are_not_counted_as_dropped(tmp_path, ax):
+    ax.pages = {0: [ax.entry(IN), ax.entry(OLD)]}
+    rc, out, err = fetch(tmp_path, T("A", "", "q"))
+    assert "arxiv 1" in out and "dropped" not in out and "SKIPPED" not in err
+
+
+def test_openalex_skipped_rows_are_in_text_and_on_stderr(tmp_path, api):
+    api.oa["q"] = ([{"title": "Ghost", "id": None}, oa_work(1, "Real")], 2)
+    rc, out, err = fetch(tmp_path, T("A", "q"))
+    assert rc == 0, err
+    assert "openalex 1 of 2 (1 skipped: no work id)" in out
+    assert "SKIPPED openalex [A]: 1 rows without a work id" in err
+
+
+def test_openalex_response_without_a_results_list_is_a_failure(tmp_path, api, monkeypatch):
+    monkeypatch.undo()                                     # drop the stubbed search_works
+    monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: {"error": "rate limited"})
+    rc, out, err = fetch(tmp_path, T("A", "q"), extra=("--json",))
+    assert rc == 3
+    res = json.loads(out)
+    assert [(f["source"], f["topic"]) for f in res["failures"]] == [("openalex", "A")]
+    assert "SOURCE FAILED openalex [A]" in err
+
+
+def test_exit_0_when_clean(tmp_path, api):
+    api.oa["q"] = ([oa_work(1, "A")], 1)
+    assert fetch(tmp_path, T("A", "q"))[0] == 0
+
+
+def test_exit_3_when_one_source_fails_and_the_rest_is_still_written(tmp_path, api):
+    api.oa["qa"] = _openalex.OpenAlexError("boom")
+    api.oa["qb"] = ([oa_work(5, "Survivor")], 1)
+    rc, out, err = fetch(tmp_path, T("A", "qa"), T("B", "qb"))
+    assert rc == 3
+    assert counts(store.connect(tmp_path / "i.db"))[0] == 1
+
+
+def test_exit_3_on_one_shortfall(tmp_path, api):
+    api.oa["q"] = ([oa_work(1, "A")], 5)
+    rc, out, err = fetch(tmp_path, T("A", "q"))
+    assert rc == 3 and "TRUNCATED openalex [A]: 1 of 5" in err
+    assert counts(store.connect(tmp_path / "i.db"))[0] == 1
+
+
+def test_exit_3_when_every_source_fails(tmp_path, api):
+    api.oa["q"] = _openalex.OpenAlexError("down")
+    api.ax["q"] = RuntimeError("down too")
+    rc, out, err = fetch(tmp_path, T("A", "q", "q"))
+    assert rc == 3 and counts(store.connect(tmp_path / "i.db")) == (0, 0)
+
+
+def test_skipped_rows_alone_do_not_change_the_exit_code(tmp_path, api):
+    api.oa["q"] = ([{"title": "Ghost", "id": None}], 1)
+    assert fetch(tmp_path, T("A", "q"))[0] == 0
+
+
+def test_usage_errors_stay_2(tmp_path, api):
+    rc, out, err = run_cli("fetch", "--topics", tmp_path / "missing.json", "--db", tmp_path / "i.db")
+    assert rc == 2
+
+
+def test_exit_codes_are_stated_in_help_and_docstring():
+    from research_index import intake
+    helptext = help_text("fetch")
+    assert "Exit status: 0 clean; 3 when any source failed" in helptext
+    assert "3" in intake.__doc__ and "exit" in intake.__doc__.lower()

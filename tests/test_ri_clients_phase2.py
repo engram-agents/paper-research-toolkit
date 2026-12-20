@@ -42,17 +42,20 @@ def feed(monkeypatch):
 
 
 def test_arxiv_search_returns_fetch_metadata_shape(feed):
-    got = _arxiv.search('all:"agent memory"', max_results=5)
-    assert [g["arxiv_id"] for g in got] == ["2501.13956", "2502.00001"]   # old-style id skipped
+    res = _arxiv.search('all:"agent memory"')
+    got = res.entries
+    assert [g["arxiv_id"] for g in got] == ["2501.13956", "2502.00001"]   # old-style id dropped
+    assert res.dropped == {"old-style id": 1} and res.read == 3 and not res.truncated
     assert got[0] == {"arxiv_id": "2501.13956", "title": "Zep Paper", "authors": ["Ann A"],
                       "abstract": "About memory.", "primary_category": "cs.AI",
                       "published": "2026-01-12", "updated": "2026-02-02", "comment": "12 pages"}
-    assert feed[0]["search_query"] == 'all:"agent memory"' and feed[0]["max_results"] == 5
+    assert feed[0]["search_query"] == 'all:"agent memory"'
+    assert feed[0]["max_results"] == _arxiv.ARXIV_PAGE_SIZE and feed[0]["start"] == 0
 
 
 def test_arxiv_search_and_fetch_share_one_entry_parser(feed):
     one = _arxiv.fetch_metadata("2501.13956")
-    assert one == _arxiv.search("q")[0]
+    assert one == _arxiv.search("q").entries[0]
 
 
 def test_arxiv_search_failure_modes(monkeypatch):
@@ -72,8 +75,8 @@ def test_arxiv_pause_between_requests(monkeypatch):
     monkeypatch.setattr(_arxiv, "time", T)
     monkeypatch.setattr(_arxiv.requests, "get", lambda *a, **k: _Resp(FEED))
     monkeypatch.setattr(_arxiv, "_last_call_at", 0.0)
-    _arxiv.search("a")                 # first request: no pause
-    _arxiv.search("b")                 # second, no time passed: the 3 second pause
+    _arxiv.search("a", page_size=40, max_pages=1)    # first request: no pause
+    _arxiv.search("b", page_size=40, max_pages=1)    # second, no time passed: the 3 second pause
     assert slept == [3.0]
 
 
@@ -93,7 +96,16 @@ def test_openalex_search_works_passes_params_and_returns_count(monkeypatch):
 
 
 @pytest.mark.parametrize("payload", [None, {}, {"meta": None, "results": None},
-                                     {"meta": {"count": None}, "results": "x"}])
+                                     {"meta": {"count": None}, "results": "x"},
+                                     {"error": "rate limited"}])
+def test_openalex_search_works_without_a_results_list_is_a_failure(monkeypatch, payload):
+    monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: payload)
+    with pytest.raises(_openalex.OpenAlexError):
+        _openalex.search_works("f")
+
+
+@pytest.mark.parametrize("payload", [{"results": []}, {"meta": None, "results": []},
+                                     {"meta": {"count": None}, "results": [None, "x"]}])
 def test_openalex_search_works_null_safe(monkeypatch, payload):
     monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: payload)
     works, count = _openalex.search_works("f")

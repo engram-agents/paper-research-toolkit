@@ -225,13 +225,12 @@ def test_t6_skips_papers_shown_in_last_4_draws_and_shows_again_on_the_5th(conn, 
     assert ids(sixth["picks"]) == [picks[0]]         # only draw 1's paper is outside the last 4
 
 
-def test_t6_fewer_eligible_than_n_reports_skips(conn, db):
+def test_t6_fewer_fresh_than_n_is_topped_up_with_repeats(conn, db):
     _seed_backlog(conn, 3)
     surprise(db, "--n", "2")
     out = surprise(db, "--n", "3")
-    assert len(out["picks"]) == 1 and out["skipped_recently_shown"] == 2
+    assert len(out["picks"]) == 3 and out["fresh"] == 1 and out["repeats"] == 2
     assert out["backlog"] == 3
-    assert "skipped as recently shown" in run_cli("surprise", "--n", "3", "--db", db)[1]
 
 
 def test_t6_empty_backlog_is_not_an_error(db):
@@ -438,3 +437,112 @@ def test_stats_funnel_overall_and_per_topic_counts_works_not_events(conn, db):
     assert s["funnel"]["topics"]["y"] == {"discovered": 2, "triaged_on_target": 1, "read": 0, "cited": 0}
     rc, out, err = run_cli("stats", "--db", db)
     assert "discovered 3" in out and "triaged_on_target 2" in out
+
+
+# ---------------- surprise never stalls on a small backlog (top-up rule) ----------------
+
+def _draws(db, count, *extra):
+    return [surprise(db, *extra) for _ in range(count)]
+
+
+def test_s1_backlog_of_6_n3_ten_draws_each_return_three(conn, db):
+    _seed_backlog(conn, 6)
+    conn.close()
+    for i, out in enumerate(_draws(db, 10, "--n", "3")):
+        assert len(out["picks"]) == 3, (i, out)
+        assert len(set(ids(out["picks"]))) == 3
+
+
+def test_s2_top_up_takes_the_oldest_shown_paper_first(conn, db):
+    papers = _seed_backlog(conn, 4)
+    for i, w in enumerate(papers):                  # shown in draws D0 (oldest) .. D3 (newest)
+        store.add_event(conn, w, "shown", {"seed": 1, "draw": f"D{i}"}, "t", f"D{i}")
+    conn.commit()
+    conn.close()
+    out = surprise(db, "--n", "2", "--seed", "4")
+    assert sorted(ids(out["picks"])) == sorted(papers[:2])
+    assert all(p["repeat"] for p in out["picks"])
+    ago = {p["work_id"]: p["shown_draws_ago"] for p in out["picks"]}
+    assert ago == {papers[0]: 4, papers[1]: 3}
+
+
+def test_s3_backlog_of_2_n3_each_draw_returns_two(conn, db):
+    _seed_backlog(conn, 2)
+    conn.close()
+    for out in _draws(db, 6, "--n", "3"):
+        assert len(out["picks"]) == 2
+
+
+def test_s4_a_fresh_paper_is_preferred_to_a_repeat(conn, db):
+    papers = _seed_backlog(conn, 7)
+    conn.close()
+    first = surprise(db, "--n", "3")
+    second = surprise(db, "--n", "3")
+    seen = set(ids(first["picks"])) | set(ids(second["picks"]))
+    (last,) = set(papers) - seen
+    third = surprise(db, "--n", "3")
+    assert last in ids(third["picks"]) and len(third["picks"]) == 3
+    by_id = {p["work_id"]: p for p in third["picks"]}
+    assert by_id[last]["repeat"] is False
+    assert sum(p["repeat"] for p in third["picks"]) == 2
+
+
+def test_s5_repeat_marker_in_text_and_json(conn, db):
+    _seed_backlog(conn, 2)
+    conn.close()
+    a = surprise(db, "--n", "1")["picks"][0]
+    b = surprise(db, "--n", "1")["picks"][0]
+    assert a["repeat"] is False and b["repeat"] is False and a["work_id"] != b["work_id"]
+    third = surprise(db, "--n", "1")["picks"][0]
+    assert third["work_id"] == a["work_id"]                       # the oldest shown
+    assert third["repeat"] is True and third["shown_draws_ago"] == 2
+    rc, out, err = run_cli("surprise", "--n", "1", "--db", db)
+    assert rc == 0, err
+    assert "again (shown 2 draws ago)" in out or "again (shown 1 draw ago)" in out
+
+
+def test_s5_summary_line_counts_fresh_and_repeats(conn, db):
+    _seed_backlog(conn, 4)
+    conn.close()
+    surprise(db, "--n", "3")
+    rc, out, err = run_cli("surprise", "--n", "3", "--db", db)
+    assert rc == 0, err
+    assert "1 fresh, 2 repeats" in out
+    res = surprise(db, "--n", "3")
+    assert res["fresh"] + res["repeats"] == 3
+
+
+def test_empty_backlog_still_gives_an_empty_draw_and_records_nothing(db):
+    out = surprise(db, "--n", "3")
+    assert out["picks"] == []
+    c = store.connect(db)
+    assert c.execute("SELECT COUNT(*) FROM events WHERE kind='shown'").fetchone()[0] == 0
+
+
+# ---------------- argument bounds ----------------
+
+@pytest.mark.parametrize("argv,flag", [
+    (("surprise", "--n", "0"), "--n"),
+    (("surprise", "--n", "-2"), "--n"),
+    (("search", "word", "--limit", "0"), "--limit"),
+    (("search", "word", "--limit", "-1"), "--limit"),
+    (("backlog", "--limit", "0"), "--limit"),
+    (("backlog", "--limit", "-3"), "--limit"),
+    (("snowball", "W1", "--top", "0"), "--top"),
+    (("snowball", "W1", "--limit-per-hop", "0"), "--limit-per-hop"),
+    (("snowball", "W1", "--depth", "0"), "--depth"),
+    (("snowball", "W1", "--depth", "-1"), "--depth"),
+])
+def test_argument_below_one_is_a_cli_error_naming_the_flag(db, argv, flag):
+    rc, out, err = run_cli(*argv, "--db", db)
+    assert rc == 2 and err.startswith("ERROR") and flag in err, (rc, err)
+
+
+# ---------------- search: control characters ----------------
+
+def test_nul_in_a_query_splits_the_terms_instead_of_gluing_them(conn, db):
+    w = add_work(conn, "Agent memory systems")
+    add_work(conn, "Agentmemory glued")
+    conn.close()
+    rows = run_json("search", "agent\x00memory", "--db", db)["results"]
+    assert ids(rows) == [w]

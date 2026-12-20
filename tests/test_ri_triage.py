@@ -6,7 +6,7 @@ import pytest
 
 from research_index import store
 
-from .ri_fakes import add_work, counts, run_cli, triage
+from .ri_fakes import add_work, counts, help_text, run_cli, triage
 
 
 @pytest.fixture
@@ -149,3 +149,69 @@ def test_import_requires_by(env):
     f.write_text("")
     rc, out, err = run_cli("triage", "import", f, "--run", "R1", "--db", env["db"])
     assert rc == 2 and "--by" in err
+
+
+@pytest.mark.parametrize("bad", [0, -1, -7])
+def test_refuse_rank_zero_or_negative(env, bad):
+    a, b, c = env["ids"]
+    bad_line = json.dumps({"work_id": a, "on_target": True, "rank": bad, "why": "", "topic": ""})
+    _refused(env, [bad_line, _line(b), _line(c)], "line 1", "rank must be a positive integer")
+
+
+@pytest.mark.parametrize("key,bad", [("why", 5), ("why", None), ("why", ["x"]),
+                                     ("topic", 5), ("topic", None), ("topic", {"a": 1})])
+def test_refuse_why_or_topic_not_a_string(env, key, bad):
+    a, b, c = env["ids"]
+    d = {"work_id": a, "on_target": True, "rank": None, "why": "w", "topic": "t"}
+    d[key] = bad
+    _refused(env, [json.dumps(d), _line(b), _line(c)], "line 1", "why and topic must be strings")
+
+
+def test_refuse_a_work_already_triaged_in_an_earlier_run(env):
+    a, b, c = env["ids"]
+    triage(env["conn"], a, run="EARLIER")
+    _refused(env, [_line(a), _line(b), _line(c)], "line 1", "not in the export set")
+
+
+def test_import_for_a_run_with_no_discoveries_is_refused(env):
+    a = env["ids"][0]
+    f = env["dir"] / "n.jsonl"
+    f.write_text(_line(a) + "\n")
+    before = counts(env["conn"])
+    rc, out, err = run_cli("triage", "import", f, "--run", "NOPE", "--by", "reader",
+                           "--db", env["db"])
+    assert rc == 2 and "NOPE" in err and "no discovered events" in err
+    assert counts(env["conn"]) == before
+
+
+def test_rank_uniqueness_and_retriage_decisions_are_documented(env):
+    from research_index import triage as tr
+    doc = " ".join(tr.check_import.__doc__.split())
+    assert "per file" in doc and "re-triage" in doc
+    helptext = help_text("triage", "import")
+    assert "per file" in helptext and "re-triage" in helptext
+
+
+def test_u2028_inside_a_why_is_one_line_not_two(env):
+    a, b, c = env["ids"]
+    f = env["dir"] / "u.jsonl"
+    lines = [json.dumps({"work_id": a, "on_target": True, "rank": None,
+                         "why": "before\u2028after", "topic": "m"}, ensure_ascii=False),
+             _line(b), _line(c)]
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rc, out, err = run_cli("triage", "import", f, "--run", "R1", "--by", "reader", "--db", env["db"])
+    assert rc == 0, err
+    got = [e for e in store.events_of(env["conn"], a) if e["kind"] == "triaged"]
+    assert got[0]["data"]["why"] == "before\u2028after"
+
+
+def test_crlf_input_works_and_line_numbers_follow_newlines(env):
+    a, b, c = env["ids"]
+    f = env["dir"] / "crlf.jsonl"
+    f.write_bytes(("\r\n".join([_line(a), _line(b), _line(c)]) + "\r\n").encode())
+    rc, out, err = run_cli("triage", "import", f, "--run", "R1", "--by", "reader", "--db", env["db"])
+    assert rc == 0, err
+    g = env["dir"] / "crlf2.jsonl"
+    g.write_bytes(("\r\n".join([_line(a), "junk", _line(b), _line(c)]) + "\r\n").encode())
+    rc, out, err = run_cli("triage", "import", g, "--run", "R1", "--by", "reader", "--db", env["db"])
+    assert rc == 2 and "line 2" in err

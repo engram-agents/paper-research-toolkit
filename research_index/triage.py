@@ -45,14 +45,22 @@ def _is_int(v) -> bool:
 
 
 def check_import(conn, text: str, run: str) -> tuple[list[tuple[int, dict]], list[str]]:
-    """Validate a verdict file. Returns (accepted (line, row) pairs, every problem found)."""
+    """Validate a verdict file. Returns (accepted (line, row) pairs, every problem found).
+
+    Decisions for this phase: rank uniqueness is checked per file only (two imports may each
+    give rank 1; `backlog` then orders equal ranks by work_id). A paper that already has a
+    `triaged` event in any run is not in the export set, so export and import both refuse it:
+    re-triage of an already-triaged paper is not supported, and there is no path for it here.
+    Lines are split on "\\n" only, one trailing "\\r" stripped, so a `why` holding U+2028 is
+    one line."""
     expected = set(export_set(conn, run))
     known = {r[0] for r in conn.execute("SELECT work_id FROM works")}
     errors: list[str] = []
     rows: list[tuple[int, dict]] = []
     first_line: dict[int, int] = {}
     ranks: dict[int, list[int]] = {}
-    for n, raw in enumerate(text.splitlines(), 1):
+    for n, raw in enumerate(text.split("\n"), 1):
+        raw = raw[:-1] if raw.endswith("\r") else raw
         if not raw.strip():
             continue
         try:

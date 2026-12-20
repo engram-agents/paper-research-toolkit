@@ -216,12 +216,16 @@ def search_works(filter_str: str, per_page: int = _PER_PAGE,
 
     The count is the total the API holds for the filter: a caller compares it with the
     rows returned to see that a page was truncated. Callers parse rows with `work_summary`.
+    Raises OpenAlexError when a 200 response has no `results` list (an error payload): that is
+    a failure, not an empty result.
     """
     data = _dict(_get_json(f"{_BASE}/works", params={
         "filter": filter_str, "per-page": min(per_page, _PER_PAGE), "sort": sort}))
     results = data.get("results")
+    if not isinstance(results, list):
+        raise OpenAlexError(f"OpenAlex response has no results list: {str(data)[:200]}")
     count = _dict(data.get("meta")).get("count")
-    return ([w for w in results if isinstance(w, dict)] if isinstance(results, list) else [],
+    return ([w for w in results if isinstance(w, dict)],
             count if isinstance(count, int) and not isinstance(count, bool) else 0)
 
 
