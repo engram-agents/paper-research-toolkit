@@ -290,9 +290,18 @@ def scan_bib_report(
                 close = _find_matching_paren(text, open_pos)
                 if close != -1 and _holds_brace_opener(text, open_pos, close):
                     close = -1  # the quote-blind paren count may have run past real entries
+                pos = (close + 1) if close != -1 else at.end()
+                continue
+            # Brace form: this mirrors main's resume rule exactly. A block with the
+            # `@type{key,` shape is jumped over whole (resume at close + 1); if its `}` is
+            # missing the scan resumes at the end of that match; a block without the shape
+            # is not jumped at all, so an entry opener inside it is still visited.
+            mm = _ENTRY_OPEN_RE.match(text, at.start())
+            if not mm:
+                pos = at.end()
             else:
                 close = _find_matching_brace(text, open_pos)
-            pos = (close + 1) if close != -1 else at.end()
+                pos = (close + 1) if close != -1 else mm.end()
             continue
         if is_paren:
             km = _PAREN_KEY_RE.match(text, at.end() - 1)

@@ -513,6 +513,21 @@ DIFF_CASES = {
     'comment_holds_paren_entry_then_brace_on_later_line': (
         '@comment(see @book(a, b) and\n@misc{k, title={T}}\n)\n',
         [('k', 'misc', {'title': 'T'})]),
+    'r5_comment_holds_brace_entry_then_entry': (
+        '@comment{ see below @misc{k, title={x}} }\n@misc{k2, title={U}}\n',
+        [('k', 'misc', {'title': 'x'}), ('k2', 'misc', {'title': 'U'})]),
+    'r5_comment_holds_brace_entry_nothing_after': (
+        '@comment{ text @misc{k, title={x}} more }',
+        [('k', 'misc', {'title': 'x'})]),
+    'r5_preamble_holds_brace_entry': (
+        '@preamble{ "x" @misc{k, t={1}} }',
+        [('k', 'misc', {'t': '1'})]),
+    'r5_minimal_unshaped_comment_block': (
+        '@comment {\\ " @Misc{k1, title={x}}}',
+        [('k1', 'misc', {'title': 'x'})]),
+    'r5_matched_but_unclosed_resumes_at_match_end_seed1033_169': (
+        '\n\n@comment{{}\n\n@comment (:) @Comment{@Comment{@Misc(k1, title={x})@book(k2, title={x}){}\n"("\n@Misc{k3, title={x}}})',
+        [('k3', 'misc', {'title': 'x'})]),
 }
 
 
@@ -572,6 +587,30 @@ def test_c15_paren_entry_before_a_brace_entry_in_a_comment_is_refused_not_swallo
     rc, out, err = _import(tmp_path, DIFF_CASES["comment_holds_paren_then_brace_entry"][0], db)
     assert rc == 2
     assert "parenthes" in err.lower() and "'z'" in err
+    assert _counts(db) == before
+
+
+def test_c19_brace_preamble_holding_an_entry_is_refused_via_skipped_and_the_entry_is_read():
+    text = DIFF_CASES["r5_preamble_holds_brace_entry"][0]
+    es, skipped = _bibtex.scan_bib_report(text)[:2]
+    assert skipped == {"preamble": 1} and [e.key for e in es] == ["k"]
+
+
+def test_c19_reviewer_repro_imports_both_entries(tmp_path):
+    db = str(tmp_path / "i.db")
+    text = DIFF_CASES["r5_comment_holds_brace_entry_then_entry"][0]
+    assert [e.key for e in _bibtex.parse_bib(text)] == ["k", "k2"]
+    rc, out, err = _import(tmp_path, text, db)
+    assert rc == 0, err
+    assert _counts(db)["works"] == 2
+
+
+def test_c19_preamble_holding_an_entry_is_refused_store_unchanged(tmp_path):
+    db = str(tmp_path / "i.db")
+    assert _import(tmp_path, BARE, db, "seed.bib")[0] == 0
+    before = _counts(db)
+    rc, out, err = _import(tmp_path, DIFF_CASES["r5_preamble_holds_brace_entry"][0], db)
+    assert rc == 2 and "1 @preamble" in err.lower()
     assert _counts(db) == before
 
 
