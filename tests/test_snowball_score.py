@@ -32,7 +32,7 @@ def test_popularity_score_formula_exact(c, n, h):
 
 def _stub_network(monkeypatch, seed_cites_to):
     """Seed S1 cites nothing; one citing work per entry of `seed_cites_to` = [cites]."""
-    seed = {"id": "https://openalex.org/WSEED", "title": "Seed", "referenced_works": []}
+    seed = {"id": "https://openalex.org/W9001", "title": "Seed", "referenced_works": []}
     monkeypatch.setattr(_openalex, "fetch_work", lambda s: seed)
     monkeypatch.setattr(_openalex, "fetch_works_batch", lambda ids, **k: [])
 
@@ -59,8 +59,8 @@ def test_snowball_scores_through_popularity_score(monkeypatch):
 def test_snowball_score_uses_conn_and_hop_in_the_right_slots(monkeypatch):
     # Two seeds both cited by the same work: conn == 2 but hop == 1, so a
     # swapped (hop, conn) call cannot hide behind conn == hop.
-    seeds = {"a": {"id": "https://openalex.org/WA", "referenced_works": []},
-             "b": {"id": "https://openalex.org/WB", "referenced_works": []}}
+    seeds = {"a": {"id": "https://openalex.org/W9002", "referenced_works": []},
+             "b": {"id": "https://openalex.org/W9003", "referenced_works": []}}
     monkeypatch.setattr(_openalex, "fetch_work", lambda s: seeds[s])
     monkeypatch.setattr(_openalex, "fetch_works_batch", lambda ids, **k: [])
     monkeypatch.setattr(_openalex, "cited_by", lambda wid, max_results=200: iter([
@@ -74,7 +74,7 @@ def test_snowball_score_uses_conn_and_hop_in_the_right_slots(monkeypatch):
 
 
 def test_snowball_forward_does_not_create_empty_key_candidate(monkeypatch):
-    seed = {"id": "https://openalex.org/WSEED", "referenced_works": []}
+    seed = {"id": "https://openalex.org/W9001", "referenced_works": []}
     monkeypatch.setattr(_openalex, "fetch_work", lambda s: seed)
     monkeypatch.setattr(_openalex, "fetch_works_batch", lambda ids, **k: [])
     pages = iter([{"results": [
@@ -86,9 +86,10 @@ def test_snowball_forward_does_not_create_empty_key_candidate(monkeypatch):
     assert all(r["openalex_url"] for r in res)
 
 
-@pytest.mark.parametrize("bad", [{"title": "x"}, {"id": None}, {"id": 3}, None, []])
-def test_snowball_seed_without_string_id_is_skipped_with_warning(monkeypatch, capsys, bad):
+@pytest.mark.parametrize("bad", [{"title": "x"}, {"id": None}, {"id": 3}, {"id": ""}, {"id": " "},
+                                 {"id": "garbage"}, {"id": "https://openalex.org/"}, None, []])
+def test_snowball_seed_without_work_id_is_skipped_with_warning(monkeypatch, capsys, bad):
     monkeypatch.setattr(_openalex, "fetch_work", lambda s: bad)
     assert snowball.snowball(["seedX"], depth=1) == []
     err = capsys.readouterr().err
-    assert "WARN" in err and "seedX" in err and "without an id" in err
+    assert "WARN" in err and "seedX" in err and "without an OpenAlex work id" in err

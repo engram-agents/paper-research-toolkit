@@ -140,7 +140,7 @@ def test_referenced_works_null_cases():
 def test_cited_by_and_batch_survive_null_response_parts(monkeypatch):
     pages = iter([{"results": [None, {"id": None, "title": None}], "meta": None}])
     monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: next(pages))
-    # Both works lack a string id, so cited_by skips them (same rule as the batch).
+    # Both works lack an OpenAlex work id, so cited_by skips them (same rule as the batch).
     assert list(_openalex.cited_by("W1", max_results=10)) == []
     for bad in (None, [], {"results": None}):
         monkeypatch.setattr(_openalex, "_get_json", lambda *a, **k: bad)
@@ -210,18 +210,20 @@ def test_bool_cited_by_count_is_zero():
     assert _openalex.work_summary({"cited_by_count": 4})["cited_by_count"] == 4
 
 
-# ---- resolve refuses a fetched work that has no string id ----
+# ---- resolve refuses a fetched work that has no OpenAlex work id ----
 
 BAD_WORKS = [None, [], {"title": "Ghost"}, {"title": "Ghost", "id": None},
-             {"title": "Ghost", "id": 3}]
+             {"title": "Ghost", "id": 3}, {"title": "Ghost", "id": ""},
+             {"title": "Ghost", "id": " "}, {"title": "Ghost", "id": "garbage"},
+             {"title": "Ghost", "id": "https://openalex.org/"}]
 
 
 @pytest.mark.parametrize("bad", BAD_WORKS, ids=repr)
 @pytest.mark.parametrize("raw", ["10.1234/abc", "W123"])
-def test_resolve_refuses_work_without_string_id(monkeypatch, bad, raw):
+def test_resolve_refuses_work_without_work_id(monkeypatch, bad, raw):
     from research_index import resolve
     monkeypatch.setattr(resolve._openalex, "fetch_work", lambda s: bad)
     with pytest.raises(resolve.ResolveError) as ei:
         resolve.resolve(raw)
-    assert "without an id" in str(ei.value)
+    assert "without an OpenAlex work id" in str(ei.value)
     assert raw in str(ei.value)

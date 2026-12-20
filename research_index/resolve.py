@@ -31,8 +31,8 @@ def resolve(raw: str) -> dict:
             work = _openalex.fetch_work(seed)
         except _openalex.OpenAlexError as e:
             raise ResolveError(str(e)) from e
-        if not _openalex.has_string_id(work):
-            raise ResolveError(f"OpenAlex returned a work without an id for {raw!r}")
+        if not _openalex.has_work_id(work):
+            raise ResolveError(f"OpenAlex returned a work without an OpenAlex work id for {raw!r}")
         summary = _openalex.work_summary(work)
         year = summary.get("year")
         return {"openalex": summary.get("openalex_id", ""), "doi": summary.get("doi", ""),

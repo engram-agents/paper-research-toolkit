@@ -45,7 +45,10 @@ def test_unknown_id_errors(tmp_path, capsys):
     assert "ERROR" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("bad", [None, {"title": "Ghost", "id": None}, {"title": "Ghost", "id": 3}],
+@pytest.mark.parametrize("bad", [None, {"title": "Ghost", "id": None}, {"title": "Ghost", "id": 3},
+                          {"title": "Ghost", "id": ""}, {"title": "Ghost", "id": " "},
+                          {"title": "Ghost", "id": "garbage"},
+                          {"title": "Ghost", "id": "https://openalex.org/"}],
                          ids=repr)
 def test_add_refuses_idless_openalex_work(tmp_path, monkeypatch, capsys, bad):
     import sqlite3
@@ -55,7 +58,7 @@ def test_add_refuses_idless_openalex_work(tmp_path, monkeypatch, capsys, bad):
         assert cli.main(["add", "10.1234/abc", "--db", db]) == 2
     err = capsys.readouterr().err
     lines = [l for l in err.splitlines() if l.startswith("ERROR:")]
-    assert len(lines) == 2 and all("without an id" in l for l in lines)
+    assert len(lines) == 2 and all("without an OpenAlex work id" in l for l in lines)
     conn = sqlite3.connect(db)
     for table in ("works", "aliases", "events", "maybe_same"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table

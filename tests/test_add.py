@@ -167,13 +167,14 @@ def test_add_paper_explicit_bibkey_override(monkeypatch):
         assert "@misc{zep2025," in text
 
 
-# ---- an OpenAlex work without a string id is not a work ----
+# ---- an OpenAlex work without an OpenAlex work id is not a work ----
 
 import pytest
 
 IDLESS_WORKS = [None, [], {"title": "Ghost"},
                 {"id": None, "ids": {"doi": "https://doi.org/10.1234/abc"}},
-                {"id": 3}]
+                {"id": 3}, {"id": ""}, {"id": " "}, {"id": "garbage"},
+                {"id": "https://openalex.org/"}]
 
 
 @pytest.mark.parametrize("bad", IDLESS_WORKS, ids=repr)
@@ -189,7 +190,7 @@ def test_add_paper_refuses_openalex_work_without_id(monkeypatch, bad, bib_exists
         result = add.add_paper("10.1234/abc", bib_path,
                                manifest_path=manifest_path, evidence_id="ev_1", quiet=True)
         assert result["status"] == "error"
-        assert "without an id" in result["error"]
+        assert "without an OpenAlex work id" in result["error"]
         assert "10.1234/abc" in result["error"]
         if bib_exists:
             assert bib_path.read_bytes() == before
@@ -203,7 +204,7 @@ def test_main_returns_2_for_openalex_work_without_id(monkeypatch, tmp_path, caps
     bib = tmp_path / "x.bib"
     rc = add.main(["10.1234/abc", "--bib", str(bib), "--quiet"])
     assert rc == 2
-    assert "without an id" in capsys.readouterr().err
+    assert "without an OpenAlex work id" in capsys.readouterr().err
     assert not bib.exists()
 
 

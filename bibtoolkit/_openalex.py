@@ -118,9 +118,19 @@ def _dict(x) -> dict:
     return x if isinstance(x, dict) else {}
 
 
-def has_string_id(w) -> bool:
-    """True for a dict work whose `id` is a str: callers key works by that id."""
-    return isinstance(w, dict) and isinstance(w.get("id"), str)
+# An OpenAlex work id: bare `W123` or `https://openalex.org/W123` (trailing whitespace
+# allowed). `research_index.identity` uses this same object for the `openalex` alias.
+WORK_ID_RE = re.compile(r"(?:^|openalex\.org/)(W\d+)\s*$")
+
+
+def has_work_id(w) -> bool:
+    """True for a dict work whose `id` is a str naming an OpenAlex work (`WORK_ID_RE`).
+
+    A work with any other id (null, empty, a root URL, free text) is not a work: callers key
+    works by that id and derive the strong `openalex` alias from it.
+    """
+    return isinstance(w, dict) and isinstance(w.get("id"), str) \
+        and WORK_ID_RE.search(w["id"]) is not None
 
 
 def _str(x) -> str:
@@ -208,8 +218,8 @@ def cited_by(work_id: str, max_results: int = 200) -> Iterator[dict]:
 
     work_id format: 'W12345' or full URL.
 
-    `max_results` counts every fetched work, including id-less ones that are
-    skipped, so a caller can receive fewer than `max_results` results.
+    `max_results` counts every fetched work, including works without an
+    OpenAlex work id that are skipped, so a caller can receive fewer than `max_results` results.
     """
     if work_id.startswith("http"):
         # Extract just the W12345 part
@@ -228,7 +238,7 @@ def cited_by(work_id: str, max_results: int = 200) -> Iterator[dict]:
             break
         for w in results:
             fetched += 1
-            if has_string_id(w):
+            if has_work_id(w):
                 yield work_summary(w)
             if fetched >= max_results:
                 return
@@ -253,7 +263,7 @@ def fetch_works_batch(work_ids: list[str], chunk_size: int = 50) -> list[dict]:
         }
         data = _dict(_get_json(f"{_BASE}/works", params=params))
         results = data.get("results")
-        # Keep only dict works with a string id: callers index them by w["id"].
+        # Keep only dict works with an OpenAlex work id: callers index them by w["id"].
         out.extend(w for w in (results if isinstance(results, list) else [])
-                   if has_string_id(w))
+                   if has_work_id(w))
     return out

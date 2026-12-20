@@ -1,0 +1,30 @@
+"""One rule for "is this a work": it carries an id that names an OpenAlex work."""
+
+import pytest
+
+from bibtoolkit import _openalex
+from research_index import identity
+
+
+@pytest.mark.parametrize("w", [
+    None, [], {}, {"id": None}, {"id": 3}, {"id": True}, {"id": ""}, {"id": " "},
+    {"id": "garbage"}, {"id": "https://openalex.org/"}, {"id": "W"},
+    {"id": "https://openalex.org/Wabc"},
+], ids=repr)
+def test_has_work_id_false(w):
+    assert _openalex.has_work_id(w) is False
+
+
+@pytest.mark.parametrize("w", [
+    {"id": "W1"}, {"id": "https://openalex.org/W123"}, {"id": "https://openalex.org/W123 "},
+], ids=repr)
+def test_has_work_id_true(w):
+    assert _openalex.has_work_id(w) is True
+
+
+def test_has_string_id_is_gone():
+    assert not hasattr(_openalex, "has_string_id")
+
+
+def test_identity_shares_the_work_id_pattern():
+    assert identity._OPENALEX is _openalex.WORK_ID_RE
