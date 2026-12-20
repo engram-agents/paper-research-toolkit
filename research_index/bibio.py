@@ -55,7 +55,8 @@ def record_from_entry(entry: _bibtex.BibEntry) -> dict:
 def read_manifest(text: str) -> list[tuple[int, list[str]]]:
     """Return (line_number, [evidence_id, bibkey, url, title]) rows; header optional.
 
-    A row with only the first two columns is padded with an empty url and title.
+    A row with only the first two columns is padded with an empty url and title. A row with
+    more than four columns is returned whole, never cut; `import_bib` refuses it.
     """
     rows = []
     # one line is one `\n`-terminated line (not str.splitlines(), which also splits on
@@ -67,7 +68,7 @@ def read_manifest(text: str) -> list[tuple[int, list[str]]]:
         if n == 1 and line.split("\t")[:2] == ["evidence_id", "bibkey"]:
             continue
         cols = line.split("\t")
-        rows.append((n, (cols + ["", "", "", ""])[:4] if len(cols) >= 2 else cols))
+        rows.append((n, (cols + ["", "", "", ""])[:max(4, len(cols))] if len(cols) >= 2 else cols))
     return rows
 
 
@@ -85,6 +86,11 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
         raise ImportRefused("bibkey appears more than once in the file (import refused, "
                             "nothing written): " + ", ".join(repr(k) for k in dup_keys))
     keys = seen_keys
+    wide = [f"line {n}: {len(r)} columns" for n, r in rows if len(r) > 4]
+    if wide:
+        raise ImportRefused("manifest rows with more than 4 tab-separated columns, a stray "
+                            "tab in a title? (import refused, nothing written): "
+                            + "; ".join(wide))
     bad = [f"line {n}: {r[1] if len(r) > 1 else '(no bibkey column)'!r}"
            for n, r in rows if len(r) < 2 or r[1] not in keys]
     if bad:

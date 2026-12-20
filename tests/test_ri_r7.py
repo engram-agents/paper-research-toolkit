@@ -227,3 +227,27 @@ def test_s2_fresh_database_round_trip_across_histories(tmp_path):
         conn.close()
         fresh.close()
     assert ran == 300 and rows_seen > 100  # the histories did produce manifest rows
+
+
+# ---- W5: a manifest row with more than 4 columns refuses the import -------------------------
+
+def test_w5_a_row_with_more_than_four_columns_refuses_the_whole_import(tmp_path):
+    conn = _conn(tmp_path)
+    man = (HEADER + "\n" + "ref_1\ta\tua\tta\n"
+           + "ref_2\ta\tub\tTitle with\tstray tab\n"          # line 3: 5 columns
+           + "ref_3\ta\tuc\tt\tx\ty\n")                        # line 4: 6 columns
+    with pytest.raises(bibio.ImportRefused) as ei:
+        _import(conn, _bib([("a", "10.1/x")]), man)
+    msg = str(ei.value)
+    assert "import refused, nothing written" in msg
+    assert "line 3" in msg and "5 columns" in msg
+    assert "line 4" in msg and "6 columns" in msg
+    assert "line 2" not in msg                                 # the 4-column row is not named
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+
+
+def test_w5_two_and_three_column_rows_still_import_with_empty_padding(tmp_path):
+    conn = _conn(tmp_path)
+    man = HEADER + "\n" + "ref_1\ta\n" + "ref_2\ta\tu2\n"
+    _import(conn, _bib([("a", "10.1/x")]), man)
+    assert bibio.manifest_rows(conn, "p") == [("ref_1", "a", "", ""), ("ref_2", "a", "u2", "")]
