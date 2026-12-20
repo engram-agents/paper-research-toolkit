@@ -12,6 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -65,11 +66,16 @@ def _root(body: str):
 
 def _error_message(root) -> Optional[str]:
     """The message of an arXiv error feed, or None when `root` is not one. arXiv reports a bad
-    request as a feed with an entry whose `<id>` ends `/api/errors` and whose `<summary>` is the
-    message; it is never a paper."""
+    request as a feed with an entry whose `<id>` is the errors URL and whose `<summary>` is the
+    message; it is never a paper. The id is parsed as a URL and only its PATH is compared (with a
+    trailing "/" removed, it must end `/api/errors`), so a fragment or query string, as in
+    `https://arxiv.org/api/errors#start_must_be_an_integer`, is ignored."""
     for entry in root.findall("atom:entry", _NS):
         id_el = entry.find("atom:id", _NS)
-        if id_el is not None and (id_el.text or "").strip().rstrip("/").endswith("/api/errors"):
+        if id_el is None:
+            continue
+        path = urlsplit((id_el.text or "").strip()).path
+        if path.rstrip("/").endswith("/api/errors"):
             summary_el = entry.find("atom:summary", _NS)
             return ((summary_el.text or "").strip() if summary_el is not None else "") or "no message"
     return None
