@@ -129,7 +129,7 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                 left = " and ".join(repr(k) for k in names) if names else f"work {other}"
                 warnings.append(
                     f"bibkey {e.key!r} (work {mine}) and {left} (work {other}) share a url "
-                    f"but have different ids: kept as two papers (maybe_same)")
+                    f"but have different ids: kept as two papers; ri show {mine} lists the pair")
             for k, w in work_of.items():
                 if w == wid:
                     warnings.append(f"bibkeys {k!r} and {e.key!r} resolve to the same work {wid}")

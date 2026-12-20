@@ -84,6 +84,17 @@ def _has_strong_alias(conn, work_id: int) -> bool:
         "LIMIT 1", (work_id, *STRONG)).fetchone() is not None
 
 
+def maybe_same_of(conn, work_id: int) -> list[dict]:
+    """Every `maybe_same` pair the work is on, from either side, ordered by the other work's
+    id and then the reason."""
+    rows = conn.execute(
+        "SELECT w.work_id, w.title, m.reason FROM maybe_same m JOIN works w "
+        "ON w.work_id = CASE WHEN m.work_a = ? THEN m.work_b ELSE m.work_a END "
+        "WHERE m.work_a = ? OR m.work_b = ? ORDER BY w.work_id, m.reason",
+        (work_id, work_id, work_id)).fetchall()
+    return [{"work_id": w, "title": t, "reason": r} for w, t, r in rows]
+
+
 def _note_maybe_same(conn, a: int, b: int, reason: str) -> bool:
     """Record the pair (a, b) unless it is already recorded, in either order. True if written."""
     if conn.execute("SELECT 1 FROM maybe_same WHERE (work_a=? AND work_b=?) "

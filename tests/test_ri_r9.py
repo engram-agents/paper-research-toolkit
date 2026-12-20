@@ -58,7 +58,7 @@ def test_f1_shared_url_keeps_two_papers_and_records_maybe_same(tmp_path):
     assert wa != wb and _count(conn, "works") == 2
     assert _maybe(conn) == [(wa, wb, "shared url, different ids")]
     assert not any("resolve to the same work" in w for w in res["warnings"])
-    assert any("share a url but have different ids: kept as two papers (maybe_same)" in w
+    assert any("share a url but have different ids: kept as two papers; ri show" in w
                and "'a'" in w and "'b'" in w for w in res["warnings"])
     # the url stays with the first paper; each doi stays with its own paper
     owner = lambda s, v: conn.execute("SELECT work_id FROM aliases WHERE scheme=? AND value=?",

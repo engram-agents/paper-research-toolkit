@@ -95,8 +95,11 @@ def cmd_show(args, conn):
     aliases = [{"scheme": s, "value": v} for s, v in conn.execute(
         "SELECT scheme, value FROM aliases WHERE work_id=? ORDER BY rowid", (wid,))]
     events = store.events_of(conn, wid)
-    obj = {"work_id": wid, "work": work, "aliases": aliases, "events": events}
+    maybe = store.maybe_same_of(conn, wid)
+    obj = {"work_id": wid, "work": work, "aliases": aliases, "maybe_same": maybe,
+           "events": events}
     lines = [f"work {wid}: {work['title']}"] + [f"  {a['scheme']}:{a['value']}" for a in aliases]
+    lines += [f"  maybe same as work {m['work_id']}: {m['title']} ({m['reason']})" for m in maybe]
     lines += [f"  [{e['event_id']}] {e['at']} {e['kind']} {json.dumps(e['data'], sort_keys=True)}"
               for e in events]
     _out(args, obj, "\n".join(lines))
@@ -140,9 +143,11 @@ def cmd_manifest(args, conn):
 def cmd_stats(args, conn):
     one = lambda q: conn.execute(q).fetchone()[0]
     obj = {"works": one("SELECT COUNT(*) FROM works"), "aliases": one("SELECT COUNT(*) FROM aliases"),
+           "maybe_same": one("SELECT COUNT(*) FROM maybe_same"),
            "events": {k: n for k, n in conn.execute(
                "SELECT kind, COUNT(*) FROM events GROUP BY kind ORDER BY kind")}}
-    _out(args, obj, f"works {obj['works']}\naliases {obj['aliases']}\n" +
+    _out(args, obj, f"works {obj['works']}\naliases {obj['aliases']}\n"
+         f"maybe_same {obj['maybe_same']}\n" +
          "\n".join(f"events[{k}] {n}" for k, n in obj["events"].items()))
 
 
