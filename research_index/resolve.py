@@ -35,6 +35,6 @@ def resolve(raw: str) -> dict:
         return {"openalex": summary.get("openalex_id", ""), "doi": summary.get("doi", ""),
                 "arxiv": summary.get("arxiv_id", ""), "title": summary.get("title", ""),
                 "authors": summary.get("authors", []), "year": str(year) if year else "",
-                "venue": summary.get("venue", ""),
+                "abstract": summary.get("abstract", ""), "venue": summary.get("venue", ""),
                 "url": summary.get("landing_page") or summary.get("openalex_url", "")}
     raise ResolveError(f"cannot resolve {raw!r}: give an arXiv id, DOI or OpenAlex id")

@@ -19,6 +19,15 @@ from pathlib import Path
 
 from . import _bibtex, _openalex
 
+# Added to the citation count before the log, so a paper with 0 citations still
+# scores above 0 and ranks by hop and connection count.
+CITE_SMOOTHING = 5
+
+
+def popularity_score(cites: int, conn: int, hop: int) -> float:
+    """Rank score: log(cites + CITE_SMOOTHING) * conn**1.5 / max(hop, 1)."""
+    return math.log(cites + CITE_SMOOTHING) * (conn ** 1.5) / max(hop, 1)
+
 
 def snowball(seeds: list[str],
              depth: int = 1,
@@ -36,7 +45,8 @@ def snowball(seeds: list[str],
         2. BFS up to `depth` hops, tracking per-paper hop_distance (min)
            and connection_count (how many distinct seeds reached it).
         3. Drop candidates that are themselves seeds.
-        4. Score = log(cited_by_count + 1) * connection_count^1.5 / hop_distance.
+        4. Score = popularity_score(): log(cited_by_count + CITE_SMOOTHING)
+           * connection_count^1.5 / hop_distance.
         5. Return all candidates (caller can take top N).
 
     direction:
@@ -56,6 +66,9 @@ def snowball(seeds: list[str],
             w = _openalex.fetch_work(s)
         except _openalex.OpenAlexError as e:
             print(f"WARN: cannot resolve seed '{s}': {e}", file=sys.stderr)
+            continue
+        if not isinstance(w, dict) or not isinstance(w.get("id"), str):
+            print(f"WARN: seed '{s}' came back without an id; skipping", file=sys.stderr)
             continue
         seed_works[w["id"]] = w
     if not seed_works:
@@ -172,7 +185,7 @@ def snowball(seeds: list[str],
         hop = cand["hop_distance"]
         conn = len(cand["connection_seeds"])
         cites = summary.get("cited_by_count") or 0
-        score = math.log(cites + 1) * (conn ** 1.5) / max(hop, 1)
+        score = popularity_score(cites, conn, hop)
         results.append({
             **summary,
             "hop_distance": hop,

@@ -113,36 +113,79 @@ def fetch_work(seed: str) -> dict:
     return _get_json(url)
 
 
+def _dict(x) -> dict:
+    """`x` if it is a dict, else {}: OpenAlex sends some keys as null, not absent."""
+    return x if isinstance(x, dict) else {}
+
+
+def _str(x) -> str:
+    """`x` if it is a str, else "" (a null or odd-typed value reads as empty)."""
+    return x if isinstance(x, str) else ""
+
+
+def _abstract_from_index(index) -> str:
+    """Rebuild the abstract from OpenAlex's {word: [positions]} inverted index.
+
+    Words come back in position order, one space apart; a word at two positions
+    appears twice. A missing/null/odd index gives "". Entries whose value is not
+    a list, and positions that are not ints, are skipped.
+    """
+    if not isinstance(index, dict):
+        return ""
+    placed = []
+    for word, positions in index.items():
+        if not isinstance(word, str) or not isinstance(positions, list):
+            continue
+        for pos in positions:
+            if isinstance(pos, int) and not isinstance(pos, bool):
+                placed.append((pos, word))
+    placed.sort(key=lambda t: t[0])
+    return " ".join(w for _, w in placed)
+
+
 def work_summary(work: dict) -> dict:
-    """Extract a compact summary dict from an OpenAlex Work response."""
-    ids = work.get("ids", {})
+    """Extract a compact summary dict from an OpenAlex Work response.
+
+    Safe when any key is missing OR present with a null value, at every level.
+    String fields are always str; `year` is an int or None; `authors` holds only
+    non-empty names.
+    """
+    work = _dict(work)
+    ids = _dict(work.get("ids"))
+    loc = _dict(work.get("primary_location"))
+    source = _dict(loc.get("source"))
+    landing = _str(loc.get("landing_page_url"))
     arxiv_id = ""
-    if work.get("primary_location", {}).get("source", {}).get("display_name", "").lower() == "arxiv":
+    if _str(source.get("display_name")).lower() == "arxiv":
         # Try to extract arxiv ID from the source URL
-        url = work.get("primary_location", {}).get("landing_page_url", "")
-        m = re.search(r"arxiv\.org/abs/(\d{4}\.\d{4,5})", url)
+        m = re.search(r"arxiv\.org/abs/(\d{4}\.\d{4,5})", landing)
         if m:
             arxiv_id = m.group(1)
     if not arxiv_id:
         # Sometimes the ID lives in ids.arxiv
-        arxiv_url = ids.get("arxiv", "")
-        m = re.search(r"(\d{4}\.\d{4,5})", arxiv_url) if arxiv_url else None
+        m = re.search(r"(\d{4}\.\d{4,5})", _str(ids.get("arxiv")))
         if m:
             arxiv_id = m.group(1)
+    work_url = _str(work.get("id"))
+    year = work.get("publication_year")
+    count = work.get("cited_by_count")
+    authors = []
+    for a in work.get("authorships") if isinstance(work.get("authorships"), list) else []:
+        name = _str(_dict(_dict(a).get("author")).get("display_name"))
+        if name:
+            authors.append(name)
     return {
-        "openalex_id": work.get("id", "").rsplit("/", 1)[-1],  # e.g. W12345
-        "doi": (ids.get("doi") or "").replace("https://doi.org/", ""),
+        "openalex_id": work_url.rsplit("/", 1)[-1],  # e.g. W12345
+        "doi": _str(ids.get("doi")).replace("https://doi.org/", ""),
         "arxiv_id": arxiv_id,
-        "title": work.get("title") or "",
-        "year": work.get("publication_year"),
-        "authors": [
-            a.get("author", {}).get("display_name", "")
-            for a in (work.get("authorships") or [])
-        ],
-        "cited_by_count": work.get("cited_by_count") or 0,
-        "venue": (work.get("primary_location", {}).get("source") or {}).get("display_name", ""),
-        "openalex_url": work.get("id", ""),
-        "landing_page": (work.get("primary_location") or {}).get("landing_page_url", ""),
+        "title": _str(work.get("title")),
+        "abstract": _abstract_from_index(work.get("abstract_inverted_index")),
+        "year": year if isinstance(year, int) and not isinstance(year, bool) else None,
+        "authors": authors,
+        "cited_by_count": count if isinstance(count, int) and not isinstance(count, bool) else 0,
+        "venue": _str(source.get("display_name")),
+        "openalex_url": work_url,
+        "landing_page": landing,
     }
 
 
@@ -151,7 +194,8 @@ def work_summary(work: dict) -> dict:
 
 def referenced_works(work: dict) -> list[str]:
     """Return list of OpenAlex Work IDs that this work CITES (backward)."""
-    return list(work.get("referenced_works") or [])
+    refs = _dict(work).get("referenced_works")
+    return [r for r in refs if isinstance(r, str) and r] if isinstance(refs, list) else []
 
 
 def cited_by(work_id: str, max_results: int = 200) -> Iterator[dict]:
@@ -170,16 +214,16 @@ def cited_by(work_id: str, max_results: int = 200) -> Iterator[dict]:
             "per-page": min(_PER_PAGE, max_results - fetched),
             "cursor": cursor,
         }
-        data = _get_json(f"{_BASE}/works", params=params)
-        results = data.get("results", [])
-        if not results:
+        data = _dict(_get_json(f"{_BASE}/works", params=params))
+        results = data.get("results")
+        if not isinstance(results, list) or not results:
             break
         for w in results:
             yield work_summary(w)
             fetched += 1
             if fetched >= max_results:
                 return
-        cursor = data.get("meta", {}).get("next_cursor")
+        cursor = _dict(data.get("meta")).get("next_cursor")
         if not cursor:
             break
 
@@ -198,6 +242,9 @@ def fetch_works_batch(work_ids: list[str], chunk_size: int = 50) -> list[dict]:
             "filter": "ids.openalex:" + "|".join(batch),
             "per-page": chunk_size,
         }
-        data = _get_json(f"{_BASE}/works", params=params)
-        out.extend(data.get("results", []))
+        data = _dict(_get_json(f"{_BASE}/works", params=params))
+        results = data.get("results")
+        # Keep only dict works with a string id: callers index them by w["id"].
+        out.extend(w for w in (results if isinstance(results, list) else [])
+                   if isinstance(w, dict) and isinstance(w.get("id"), str))
     return out
