@@ -263,6 +263,16 @@ def manifest_rows(conn, project: str) -> list[tuple[str, str, str, str]]:
     return sorted(rows, key=lambda t: (t[1], t[0], t[2], t[3]))
 
 
+def manifest_left_out(conn, project: str) -> int:
+    """How many (evidence_id, bibkey) rows `manifest_rows` leaves out because that bibkey no
+    longer cites the work the row was linked under (re-importing the manifest relinks them).
+    A sibling of `manifest_rows`, which keeps its return type."""
+    by_work = _keys_by_work(current_citations(conn, project))
+    return sum(1 for (_, wid), per_key in linked_state(conn, project).items()
+               if per_key is not None
+               for bk in per_key if bk not in by_work.get(wid, ()))
+
+
 def render_manifest(conn, project: str) -> str:
     lines = [MANIFEST_HEADER] + ["\t".join(r) for r in manifest_rows(conn, project)]
     return "\n".join(lines) + "\n"

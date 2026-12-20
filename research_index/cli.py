@@ -131,6 +131,10 @@ def cmd_bib(args, conn):
 def cmd_manifest(args, conn):
     text = bibio.render_manifest(conn, args.project)
     _write(args, text, {"rows": [list(r) for r in bibio.manifest_rows(conn, args.project)]})
+    left_out = bibio.manifest_left_out(conn, args.project)
+    if left_out:
+        print(f"ri manifest: {left_out} evidence row(s) left out: their bibkey moved to "
+              "another work; re-import the manifest to relink them", file=sys.stderr)
 
 
 def cmd_stats(args, conn):
