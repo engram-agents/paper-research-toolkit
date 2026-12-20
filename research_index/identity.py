@@ -1,4 +1,15 @@
-"""Alias normalisation. One paper can carry several ids; they must land on one work."""
+"""Alias normalisation. One paper can carry several ids; they must land on one work.
+
+Identity contract (applied by `store.upsert_work`):
+- doi, arxiv and openalex are STRONG aliases: each names one paper. Two records that share a
+  strong alias are one paper; one record whose strong aliases sit on two different works is
+  refused (`IdentityConflict`), nothing written. A strong alias also bridges two DOIs: an
+  arXiv DOI and a publisher DOI that share the arXiv id are one work.
+- url is a WEAK alias: a repo, a proceedings page or a project page can name several papers.
+  A url never bridges two papers that each carry a strong id: they stay two works and the pair
+  is recorded in `maybe_same`. A url still joins a record that has no strong id (a url-only
+  entry that later gains a DOI stays one work; a url-only citation of a known paper joins it).
+"""
 
 import re
 from urllib.parse import urlsplit

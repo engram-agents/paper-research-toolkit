@@ -34,11 +34,12 @@ BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 """
 
 SCHEMA_VERSION = 1
+STRONG = ("doi", "arxiv", "openalex")  # each names one paper; the url is weak
 _FILL_FIELDS = ("title", "year", "date", "venue", "type", "abstract", "url")
 
 
 class IdentityConflict(Exception):
-    """Aliases of one record point at two different existing works."""
+    """The strong aliases (doi, arxiv, openalex) of one record point at two different works."""
 
 
 def now() -> str:
@@ -71,27 +72,73 @@ def find_work(conn, raw) -> int | None:
     return None
 
 
-def upsert_work(conn, record: dict, into: int | None = None) -> int:
-    """Create or merge a work. Does not commit. See module docs for the identity contract.
+def _owner(conn, scheme: str, value: str) -> int | None:
+    row = conn.execute("SELECT work_id FROM aliases WHERE scheme=? AND value=?",
+                       (scheme, value)).fetchone()
+    return row[0] if row else None
+
+
+def _has_strong_alias(conn, work_id: int) -> bool:
+    return conn.execute(
+        f"SELECT 1 FROM aliases WHERE work_id=? AND scheme IN ({','.join('?' * len(STRONG))}) "
+        "LIMIT 1", (work_id, *STRONG)).fetchone() is not None
+
+
+def _note_maybe_same(conn, a: int, b: int, reason: str) -> bool:
+    """Record the pair (a, b) unless it is already recorded, in either order. True if written."""
+    if conn.execute("SELECT 1 FROM maybe_same WHERE (work_a=? AND work_b=?) "
+                    "OR (work_a=? AND work_b=?)", (a, b, b, a)).fetchone():
+        return False
+    conn.execute("INSERT INTO maybe_same VALUES (?,?,?)", (a, b, reason))
+    return True
+
+
+def upsert_work(conn, record: dict, into: int | None = None,
+                notes: list | None = None) -> int:
+    """Create or merge a work. Does not commit. The identity rule is in `identity`'s module
+    docstring: strong aliases (doi, arxiv, openalex) name one paper; the url is weak and
+    never bridges two papers that each carry a strong id.
 
     `into` names an existing work to merge into when NO alias of the record matches any
     work (used by re-import, which knows the work from its earlier `cited` event).
+    `notes`, if given, receives one `(work_a, work_b)` tuple for every `maybe_same` pair this
+    call newly records because of a shared url (an already-recorded pair adds nothing).
     """
     aliases = identity.aliases_of_record(record)
-    hits = set()
-    for scheme, value in aliases:
-        row = conn.execute("SELECT work_id FROM aliases WHERE scheme=? AND value=?",
-                           (scheme, value)).fetchone()
-        if row:
-            hits.add(row[0])
-    if len(hits) > 1:
-        a, b = sorted(hits)
+    strong = [a for a in aliases if a[0] in STRONG]
+    weak = [a for a in aliases if a[0] not in STRONG]
+    strong_hits = {w for w in (_owner(conn, s, v) for s, v in strong) if w is not None}
+    if len(strong_hits) > 1:
+        a, b = sorted(strong_hits)
         raise IdentityConflict(
             f"aliases {aliases} map to two different works: {a} and {b}; nothing merged")
+    weak_owner = {(s, v): _owner(conn, s, v) for s, v in weak}
+    url_hits = {w for w in weak_owner.values() if w is not None}
+    attach = list(strong)           # aliases written to the work the record lands on
+    shared_url_with = None          # the work that keeps the url the record also names
+    reason = None
+    merge_into = None
+    if strong_hits:
+        merge_into = next(iter(strong_hits))
+        for key, owner in weak_owner.items():
+            if owner is None:
+                attach.append(key)
+            elif owner != merge_into and shared_url_with is None:
+                shared_url_with, reason = owner, "shared url"
+    elif url_hits:
+        v = min(url_hits)
+        if strong and _has_strong_alias(conn, v):
+            shared_url_with, reason = v, "shared url, different ids"  # a new work, below
+        else:
+            merge_into = v
+            attach += [k for k, o in weak_owner.items() if o is None]
+    else:
+        attach += weak
+        merge_into = into
     authors = record.get("authors")
     fields = {k: record.get(k) for k in _FILL_FIELDS}
-    if hits or into is not None:
-        work_id = hits.pop() if hits else into
+    if merge_into is not None:
+        work_id = merge_into
         cur = conn.execute("SELECT title, year, date, venue, type, abstract, url, authors_json "
                            "FROM works WHERE work_id=?", (work_id,)).fetchone()
         have = dict(zip(_FILL_FIELDS + ("authors_json",), cur))
@@ -104,7 +151,7 @@ def upsert_work(conn, record: dict, into: int | None = None) -> int:
     else:
         title_key = identity.normalize_title(record.get("title") or "")
         similar = []
-        if title_key:
+        if title_key and shared_url_with is None:
             similar = [r[0] for r in conn.execute(
                 "SELECT work_id FROM works WHERE ri_normtitle(title)=?", (title_key,))]
         cur = conn.execute(
@@ -116,8 +163,11 @@ def upsert_work(conn, record: dict, into: int | None = None) -> int:
         for other in similar:
             conn.execute("INSERT INTO maybe_same VALUES (?,?,?)",
                          (other, work_id, "same normalised title, no shared alias"))
-    for scheme, value in aliases:
+    for scheme, value in attach:
         conn.execute("INSERT OR IGNORE INTO aliases VALUES (?,?,?)", (scheme, value, work_id))
+    if shared_url_with is not None and \
+            _note_maybe_same(conn, shared_url_with, work_id, reason) and notes is not None:
+        notes.append((shared_url_with, work_id))
     return work_id
 
 

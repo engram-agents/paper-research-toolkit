@@ -79,7 +79,7 @@ Bibkey scheme (default):
 
 `ri` is a per-user local index of papers, installed with this package. It keeps one record per paper and an append-only log of events (discovered, cited, linked, read, dismissed). Current state is always computed from the events. A BibTeX file and an evidence manifest are outputs of the index.
 
-Papers are identified by aliases (DOI, arXiv id, OpenAlex id, url). The same paper under different id forms lands on one record; an arXiv DOI (`10.48550/arxiv.<id>`) also counts as the arXiv id. Two papers that only share a title are never merged; they are flagged as possibly the same.
+Papers are identified by aliases (DOI, arXiv id, OpenAlex id, url). The same paper under different id forms lands on one record; an arXiv DOI (`10.48550/arxiv.<id>`) also counts as the arXiv id. DOI, arXiv id and OpenAlex id each name one paper; a url is weaker, because a repo or project page can name several papers. A url never joins two papers that each have a DOI, arXiv id or OpenAlex id: they stay two records and are flagged as possibly the same. A url still joins a record that has none of those ids. Two papers that only share a title are never merged; they are flagged as possibly the same.
 
 ```bash
 ri add 2501.13956                       # resolve and add

@@ -122,7 +122,14 @@ def import_bib(conn, bib_text: str, project: str, manifest_text: str | None,
                 # a record with NO alias at all: a re-import finds its work through the
                 # earlier citation. A record with any alias goes through the identity rule.
                 into = prior[e.key][0] if e.key in prior else None
-            wid = store.upsert_work(conn, rec, into=into)
+            pairs: list[tuple[int, int]] = []
+            wid = store.upsert_work(conn, rec, into=into, notes=pairs)
+            for other, mine in pairs:
+                names = [k for k, w in work_of.items() if w == other]
+                left = " and ".join(repr(k) for k in names) if names else f"work {other}"
+                warnings.append(
+                    f"bibkey {e.key!r} (work {mine}) and {left} (work {other}) share a url "
+                    f"but have different ids: kept as two papers (maybe_same)")
             for k, w in work_of.items():
                 if w == wid:
                     warnings.append(f"bibkeys {k!r} and {e.key!r} resolve to the same work {wid}")
