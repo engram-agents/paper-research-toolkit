@@ -3,20 +3,18 @@
 import argparse
 import json
 import os
+import secrets
 import sys
 import uuid
 from pathlib import Path
 
-from . import bibio, identity, resolve, store
+from . import bibio, identity, intake, questions, resolve, store, triage
+from .errors import CliError
 
 
 def default_db() -> Path:
     home = os.environ.get("RESEARCH_INDEX_HOME") or str(Path.home() / ".research-index")
     return Path(home) / "index.db"
-
-
-class CliError(Exception):
-    pass
 
 
 def _work(conn, raw) -> int:
@@ -145,10 +143,78 @@ def cmd_stats(args, conn):
     obj = {"works": one("SELECT COUNT(*) FROM works"), "aliases": one("SELECT COUNT(*) FROM aliases"),
            "maybe_same": one("SELECT COUNT(*) FROM maybe_same"),
            "events": {k: n for k, n in conn.execute(
-               "SELECT kind, COUNT(*) FROM events GROUP BY kind ORDER BY kind")}}
+               "SELECT kind, COUNT(*) FROM events GROUP BY kind ORDER BY kind")},
+           "funnel": questions.funnel(conn)}
+    fun = lambda c: " ".join(f"{k} {v}" for k, v in c.items())
     _out(args, obj, f"works {obj['works']}\naliases {obj['aliases']}\n"
          f"maybe_same {obj['maybe_same']}\n" +
-         "\n".join(f"events[{k}] {n}" for k, n in obj["events"].items()))
+         "\n".join(f"events[{k}] {n}" for k, n in obj["events"].items()) +
+         f"\nfunnel: {fun(obj['funnel']['overall'])}" +
+         "".join(f"\nfunnel[{t}]: {fun(c)}" for t, c in obj["funnel"]["topics"].items()))
+
+
+def cmd_fetch(args, conn):
+    topics = intake.load_topics(args.topics)
+    res = intake.fetch(conn, topics, args.since or intake.default_since(), args.run, args.by,
+                       args.dry)
+    _out(args, res, intake.fetch_text(res))
+
+
+def cmd_snowball(args, conn):
+    res = intake.snowball(conn, args.seeds, args.depth, args.direction, args.limit_per_hop,
+                          args.top, args.run, args.by)
+    conn.commit()
+    row = lambda r: f"  {r['work_id']}\t{r['title']}"
+    _out(args, res, "\n".join(
+        [f"added {len(res['added'])}, already known {len(res['known'])} "
+         f"(of {res['candidates']} candidates)"] +
+        [f"seed added: {r['work_id']}\t{r['title']}" for r in res["seeds_added"]] +
+        ["added:"] * bool(res["added"]) + [row(r) for r in res["added"]] +
+        ["already known:"] * bool(res["known"]) + [row(r) for r in res["known"]]))
+
+
+def cmd_triage_export(args, conn):
+    for row in triage.export_rows(conn, args.target_run):
+        print(json.dumps(row, sort_keys=True))
+
+
+def cmd_triage_import(args, conn):
+    try:
+        text = Path(args.file).read_text(encoding="utf-8")
+    except OSError as e:
+        raise CliError(f"cannot read {args.file!r}: {e}") from e
+    n = triage.import_verdicts(conn, text, args.target_run, args.by)
+    conn.commit()
+    _out(args, {"run": args.target_run, "triaged": n}, f"triaged {n} papers")
+
+
+def cmd_search(args, conn):
+    if args.stage and args.stage not in questions.STAGES:
+        raise CliError(f"--stage must be one of {', '.join(questions.STAGES)}")
+    rows = questions.search(conn, args.query, args.topic, args.stage, args.limit)
+    _out(args, {"results": rows}, "\n".join(
+        f"{r['work_id']}\t{r['stage']}\t{r['year'] or ''}\t{r['title']}\t[{', '.join(r['matched'])}]"
+        for r in rows) or "no matches")
+
+
+def cmd_backlog(args, conn):
+    rows = questions.backlog(conn, args.topic)[:args.limit]
+    _out(args, {"backlog": rows}, "\n".join(
+        f"{r['work_id']}\t{r['rank'] if r['rank'] is not None else '-'}\t{r['topic']}\t"
+        f"{r['title']}\t{r['url']}" for r in rows) or "backlog is empty")
+
+
+def cmd_surprise(args, conn):
+    seed = args.seed if args.seed is not None else secrets.randbelow(2 ** 31)
+    res = questions.surprise(conn, args.n, seed, args.run, args.by)
+    conn.commit()
+    lines = [f"seed {seed}"] + [f"{p['work_id']}\t{p['topic']}\t{p['title']}\t{p['url']}"
+                                for p in res["picks"]]
+    if len(res["picks"]) < args.n:
+        lines.append(f"{len(res['picks'])} of {args.n}: the backlog holds {res['backlog']}, "
+                     f"{res['skipped_recently_shown']} skipped as recently shown "
+                     "(in the last 4 draws)")
+    _out(args, res, "\n".join(lines))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -186,7 +252,35 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--project", required=True); s.add_argument("--out")
     s = mk("manifest", cmd_manifest, help="render a project's evidence manifest")
     s.add_argument("--project", required=True); s.add_argument("--out")
-    mk("stats", cmd_stats, help="counts of works, aliases and events")
+    mk("stats", cmd_stats, help="counts of works, aliases, events, and the funnel")
+    s = mk("fetch", cmd_fetch, help="query OpenAlex and arXiv for each topic and add the results")
+    s.add_argument("--topics", required=True, help="JSON list of {name, why, openalex, arxiv}")
+    s.add_argument("--since", help="YYYY-MM-DD (default: 7 days ago, UTC)")
+    s.add_argument("--dry", action="store_true", help="fetch and report; write nothing")
+    s = mk("snowball", cmd_snowball, help="citation-graph snowball from seed papers")
+    s.add_argument("seeds", nargs="+"); s.add_argument("--depth", type=int, default=1)
+    s.add_argument("--direction", choices=["forward", "backward", "both"], default="both")
+    s.add_argument("--limit-per-hop", type=int, default=50, dest="limit_per_hop")
+    s.add_argument("--top", type=int, default=30)
+    tp = sub.add_parser("triage", help="export papers for a triage reader; import the verdicts")
+    tsub = tp.add_subparsers(dest="triage_cmd", required=True)
+
+    def mkt(name, fn, **kw):
+        sp = tsub.add_parser(name, parents=[common], **kw)
+        sp.set_defaults(fn=fn)
+        return sp
+
+    s = mkt("export", cmd_triage_export, help="untriaged papers discovered in a run, as JSONL")
+    s.add_argument("--run", required=True, dest="target_run")
+    s = mkt("import", cmd_triage_import, help="record triage verdicts (all or nothing)")
+    s.add_argument("file"); s.add_argument("--run", required=True, dest="target_run")
+    s = mk("search", cmd_search, help="full-text search of titles, abstracts and your notes")
+    s.add_argument("query"); s.add_argument("--topic"); s.add_argument("--stage")
+    s.add_argument("--limit", type=int, default=20)
+    s = mk("backlog", cmd_backlog, help="on-target papers not yet read or dismissed")
+    s.add_argument("--topic"); s.add_argument("--limit", type=int, default=None)
+    s = mk("surprise", cmd_surprise, help="draw a few backlog papers, spread over topics")
+    s.add_argument("--n", type=int, default=3); s.add_argument("--seed", type=int)
     return p
 
 
