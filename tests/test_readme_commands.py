@@ -1,5 +1,7 @@
 """README drift test: the README's `ri` section and the CLI must name the same subcommands,
-and every environment variable the code reads must appear in the README."""
+and every environment variable the code reads must appear in the README.
+
+It checks names only: not flags, defaults or exit codes."""
 
 import argparse
 import ast
@@ -91,5 +93,6 @@ def test_readme_mentions_every_environment_variable_the_code_reads():
     env = _env_vars()
     assert env, "found no environment variables: the source reader is blind"
     text = README.read_text(encoding="utf-8")
-    missing = sorted(v for v in env if v not in text)
+    # whole names: `RESEARCH_INDEX_BYX` must not satisfy `RESEARCH_INDEX_BY`
+    missing = sorted(v for v in env if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(v)}(?![A-Za-z0-9_])", text))
     assert not missing, f"read by the code, absent from the README: {missing}"

@@ -110,12 +110,12 @@ Storage: one SQLite file at `$RESEARCH_INDEX_HOME/index.db` (default `~/.researc
 
 ### The weekly loop
 
-One pass, in order. `RUN` is the id of the fetch run: `ri fetch` prints it on its first line (`run <id> (since ...)`), and with `--json` it is the `run` key of the output. Every command that writes events stamps them with its own run id; `triage export` and `triage import` take the fetch run's id in `--run`.
+One pass, in order. `RUN` is the id of the fetch run: `ri fetch` prints it on its first line (`run <id> (since ...)`), and with `--json` it is the `run` key of the output. Every command except `triage import` stamps the events it writes with its own run id (`fetch` stamps its `discovered` events with the fetch run's id; `surprise` stamps its `shown` events with the draw's own id). `triage import` stamps its `triaged` events with the fetch run's id, the one you give in `--run`; `triage export` also takes the fetch run's id in `--run` and writes nothing.
 
 ```bash
 # 1. fetch: query OpenAlex and arXiv for each topic (see topics.json below)
 ri fetch --topics topics.json --by my-agent --json > fetch.json     # RUN is the "run" key
-ri fetch --topics topics.json --dry                                  # same, writes nothing
+ri fetch --topics topics.json --dry                                  # same, writes no works or events
 
 # 2. hand the new, untriaged papers to a triage reader (any agent or script)
 ri triage export --run RUN > batch.jsonl
@@ -164,9 +164,9 @@ A topics file that breaks these rules is refused before any query is made (exit 
 
 - **`--since`** is a date, `YYYY-MM-DD`; the default is 7 days ago (UTC). It filters **by publication date**: the papers kept are those published on or after it.
 - **A paper already in the index** (matched by the identity rules above) is counted as re-found (`refound` in the JSON, `re-found` in the text), not added again. Its run still gets a `discovered` event, so a re-found paper that was never triaged appears in that run's export.
-- **`--dry`** fetches and reports, and writes nothing.
-- **Exit status:** 0 when clean; 3 when any source failed or fell short (a failed call, a paper whose ids clash with two papers already in the index, an OpenAlex answer with more matches than the page held, an arXiv walk that hit its page cap); what was fetched is still written. 2 is a usage error or any other `ERROR:` the command prints. Rows skipped or dropped for having no usable id or date are reported but do not change the status.
-- **Advice: overlap your windows.** The sources can index a paper a day or more after its publication date, so a window that starts exactly where the last one ended can miss it. Start each window a few days before the last one ended. The overlap costs no triage work: `ri triage export` skips every paper that already has a verdict.
+- **`--dry`** fetches and reports, and writes no works or events. It still opens the index, so on a home with no index yet it creates an empty `index.db` (the schema, no rows).
+- **Exit status:** 0 when clean; 3 when any source failed or fell short; what was fetched is still written (unless `--dry`). A failure is a failed call, or a paper whose ids clash with two papers already in the index. A shortfall is one of three things. OpenAlex: an answer with more matches than the page held. arXiv: a walk that read all 5 pages without seeing a paper older than `--since`, when the feed's own total does not show that the walk reached the end (`TRUNCATED arxiv ...`); or a page shorter than 40 with no paper older than `--since` seen, when the feed's total does not explain the short page, or the feed gave no total (`SHORT arxiv ...`). A walk that hits the page cap but saw an older paper, or whose total shows it reached the end, is clean. 2 is a usage error or any other `ERROR:` the command prints. Rows skipped or dropped for having no usable id or date are reported but do not change the status.
+- **Advice: overlap your windows.** The sources can index a paper some time after its publication date, so a window that starts exactly where the last one ended can miss it. Start each window a few days before the last one ended. The overlap costs no triage work: `ri triage export` skips every paper that already has a verdict.
 
 ### The triage contract
 
@@ -179,7 +179,7 @@ A topics file that breaks these rules is refused before any query is made (exit 
   - `rank`: a positive integer or `null`. It must be `null` when `on_target` is `false`. Among the on-target lines of one file, no two may share a rank. Uniqueness is per file, not across imports: two imports may each give rank 1, and `ri backlog` then orders equal ranks by work id.
   - `why` and `topic`: strings.
 - **Every exported work needs exactly one verdict.** A missing verdict, a repeated `work_id` or a `work_id` outside the export set is an error.
-- **All or nothing.** One problem anywhere refuses the whole file and writes nothing. The errors are listed by line number.
+- **All or nothing.** One problem anywhere refuses the whole file and writes nothing. The errors are listed one per line, each naming a line number or a work id.
 - **No re-triage.** A paper that already has a verdict cannot be triaged again; export skips it and import refuses it.
 - **`--by NAME` is required** on import (or set `RESEARCH_INDEX_BY`): it records who the triage reader was.
 - **Lines split on `\n` only** (one trailing `\r` is removed, blank lines are skipped), so a `why` that holds the Unicode line separator U+2028 stays on one line.
@@ -196,9 +196,9 @@ A verdict is the triage reader's direction for what to read, not a finding about
 ### The other commands
 
 - **`ri snowball SEED...`** adds papers from the citation graph around the seeds (arXiv id, DOI, OpenAlex id or url). A seed not yet in the index is added first. `--depth N` (default 1), `--direction forward|backward|both` (default `both`), `--limit-per-hop N` (default 50) and `--top N` (default 30, how many of the ranked candidates are added) must each be at least 1. The ranking is the one `bib-snowball` uses. Added papers get a `discovered` event with source `snowball`.
-- **`ri search QUERY`** is a full-text search of titles, abstracts and your notes (the notes of `read`, `dismiss`, `add --note` and triage `why`). Every term must match. `--topic NAME` keeps works discovered under that topic or given it by triage. `--stage` keeps one stage: `cited`, `read`, `dismissed`, `on-target`, `off-target` or `discovered`. `--limit N` defaults to 20. Results are newest first and show which fields matched.
+- **`ri search QUERY`** is a full-text search of titles, abstracts and your notes (the notes of `read`, `dismiss`, `add --note` and triage `why`). Terms are whole words, matched without regard to case, with no prefix or wildcard matching. Every term must match in the title and abstract taken together, or every term must match inside one single note; terms split between a title and a note, or between two notes, match nothing. `--topic NAME` keeps works discovered under that topic or given it by triage. `--stage` keeps one stage: `cited`, `read`, `dismissed`, `on-target`, `off-target` or `discovered`. `--limit N` defaults to 20. Results are newest first and show which fields matched.
 - **`ri backlog`** lists the papers triaged on target and not yet read or dismissed: ranked ones first, by rank, then unranked ones, newest first. `--topic NAME` keeps papers whose triage topic is that name (the topics fetch found them under do not count). `--limit N` caps the list.
-- **`ri surprise`** draws papers from the backlog, spread over topics and weighted toward the better ranks, so a long backlog does not always show the same few. `--n N` is how many (default 3); `--seed N` makes the draw repeatable (without it, a random seed is chosen and printed). Papers shown in the last four draws come last, and are shown again only to fill the draw. Each pick is recorded as a `shown` event.
+- **`ri surprise`** draws papers from the backlog, spread over topics and weighted toward the better ranks, so a long backlog does not always show the same few. `--n N` is how many (default 3); `--seed N` fixes the random choices of the draw (without it, a random seed is chosen and printed). The same seed gives the same picks only on the same index state: each pick is recorded as a `shown` event, and papers shown in the last four draws come last, so a second draw with the same seed on the same index can return other papers. Papers shown in the last four draws are shown again only to fill the draw. The topic spread and the rank weights apply to the papers not shown recently; the papers that fill the draw are taken in order of how long ago they were shown.
 - **`ri show ID`** prints a work, its aliases, any possibly-same pairs and its full event history.
 - **`ri stats`** prints counts of works, aliases, possibly-same pairs and events, and the funnel: how many works were discovered, triaged on target, read and cited, overall and per topic.
 
