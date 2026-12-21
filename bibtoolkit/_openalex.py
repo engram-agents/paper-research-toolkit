@@ -64,14 +64,16 @@ def _get_json(url: str, params: Optional[dict] = None, timeout: int = 30) -> dic
 # ── ID resolution ─────────────────────────────────────────────────────────
 
 
-_DOI_UNSAFE = re.compile(r"[#?%\s]")
+_DOI_UNSAFE = re.compile(r"[#?\s]")
 
 
 def _quote_doi(doi: str) -> str:
     """Percent-encode the characters of a DOI that would change the request.
 
-    `#` (a fragment, never sent), `?` (a query), `%` (an escape) and whitespace each make the
-    URL name another identifier than the DOI. Every other character, `/` included, is kept: a
+    `#` (a fragment, never sent), `?` (a query) and whitespace each make the URL name another
+    identifier than the DOI. `%` is kept as written: a `%XX` in a DOI link is an escape (as in
+    a browser, and as before this fix), and encoding it again would break the link. Every
+    other character, `/` included, is kept: a
     live check (a real DOI with parentheses, `:`, `<`, `>` and `;`) resolved to one work id
     unencoded and fully encoded alike, so an ordinary DOI's URL stays as it was.
     """
@@ -93,7 +95,7 @@ def normalize_seed(seed: str) -> str:
       - DOIs:                10.1234/xyz
       - DOI URLs:            https://doi.org/10.1234/xyz (also dx.doi.org, http)
       - DOI prefix:          doi:10.1234/xyz (any case, optional space after the colon)
-    A DOI is lowercased, as the index stores it, and any `#`, `?`, `%` or whitespace in it is
+    A DOI is lowercased, as the index stores it, and any `#`, `?` or whitespace in it is
     percent-encoded in the URL (`_quote_doi`). A seed with no doi, arxiv or openalex id
     (empty, free text, a url that names none) raises OpenAlexError.
     """

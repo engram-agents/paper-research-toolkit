@@ -147,9 +147,9 @@ _STRONG = ("doi", "arxiv", "openalex")
 
 def _expected_doi_text(doi):
     """The DOI as it must appear in the request URL, written out here and not taken from the
-    code under test: `#`, `?` and `%` are escaped by hand, each whitespace character as its
-    UTF-8 percent bytes, and every other character is kept."""
-    fixed = {"#": "%23", "?": "%3F", "%": "%25"}
+    code under test: `#` and `?` are escaped by hand, each whitespace character as its UTF-8
+    percent bytes, and every other character, `%` included, is kept as written."""
+    fixed = {"#": "%23", "?": "%3F"}
     return "".join(fixed.get(ch) or (urllib.parse.quote(ch, safe="") if ch.isspace() else ch)
                    for ch in doi)
 
