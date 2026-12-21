@@ -18,7 +18,8 @@ from typing import Iterator, Optional
 
 import requests
 
-from . import _config
+from . import _config, aliases
+from .aliases import WORK_ID_RE  # the one work-id pattern; defined in `aliases`
 
 _BASE = "https://api.openalex.org"
 _PER_PAGE = 200  # OpenAlex maximum
@@ -63,59 +64,31 @@ def _get_json(url: str, params: Optional[dict] = None, timeout: int = 30) -> dic
 # ── ID resolution ─────────────────────────────────────────────────────────
 
 
-_ARXIV_ID_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v\d+)?$")
-_DOI_RE = re.compile(r"^10\.\d{4,9}/[\w.()/:-]+$", re.IGNORECASE)
-# The `arxiv:` and `doi:` prefixes, spelled as `research_index.identity` spells them
-# (`classify` and `_DOI_PREFIX` there); tests/test_openalex_work_id.py checks they agree.
-_ARXIV_PREFIX_RE = re.compile(r"^arxiv:", re.IGNORECASE)
-_ARXIV_ID_ANYWHERE_RE = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)")
-_DOI_PREFIX_RE = re.compile(r"^doi:\s*(.*)$", re.IGNORECASE | re.DOTALL)
-
-
 def normalize_seed(seed: str) -> str:
     """Convert a user-supplied seed into an OpenAlex /works/{id} URL.
 
-    Accepts every form `research_index.identity.classify` reads as a doi, arxiv or openalex id:
+    Reads the seed with `aliases.classify`, the grammar the research index uses, and takes the
+    first doi, arxiv or openalex alias it yields. So every form the index accepts as one of
+    those ids is a seed:
       - OpenAlex Work IDs:   W2741809807
       - OpenAlex work URLs:  https://openalex.org/W2741809807 (http too; the host must be
-                             exactly openalex.org, see `WORK_ID_RE`)
+                             exactly openalex.org, see `aliases.WORK_ID_RE`)
       - arxiv IDs:           2501.13956 (with optional v1 suffix)
-      - arxiv URLs:          https://arxiv.org/abs/2501.13956 etc.
+      - arxiv URLs:          https://arxiv.org/abs/2501.13956 etc. (any case)
       - arxiv prefix:        arxiv:2501.13956 (any case, optional space after the colon)
       - DOIs:                10.1234/xyz
-      - DOI URLs:            https://doi.org/10.1234/xyz
+      - DOI URLs:            https://doi.org/10.1234/xyz (also dx.doi.org, http)
       - DOI prefix:          doi:10.1234/xyz (any case, optional space after the colon)
+    A DOI is lowercased, as the index stores it. A seed with no doi, arxiv or openalex id
+    (empty, free text, a url that names none) raises OpenAlexError.
     """
-    s = seed.strip()
-    # OpenAlex Work ID, bare or as an openalex.org url
-    m = WORK_ID_RE.match(s)
-    if m:
-        return f"{_BASE}/works/{m.group(1)}"
-    # arxiv URL → extract ID
-    m = re.search(r"arxiv\.org/(?:abs|html|pdf)/(\d{4}\.\d{4,5})", s)
-    if m:
-        return f"{_BASE}/works/https://arxiv.org/abs/{m.group(1)}"
-    # bare arxiv ID
-    if _ARXIV_ID_RE.match(s):
-        # Strip vN suffix
-        bare = _ARXIV_ID_RE.match(s).group(1)
-        return f"{_BASE}/works/https://arxiv.org/abs/{bare}"
-    # `arxiv:` prefix: the id is searched for anywhere in the string, as `classify` does
-    if _ARXIV_PREFIX_RE.match(s):
-        m = _ARXIV_ID_ANYWHERE_RE.search(s)
-        if m:
-            return f"{_BASE}/works/https://arxiv.org/abs/{m.group(1)}"
-    # `doi:` prefix: what follows (after optional whitespace) must start with 10.
-    m = _DOI_PREFIX_RE.match(s)
-    if m and m.group(1).strip().startswith("10."):
-        return f"{_BASE}/works/https://doi.org/{m.group(1).strip()}"
-    # DOI URL → DOI
-    m = re.search(r"doi\.org/(.+)$", s, re.IGNORECASE)
-    if m:
-        return f"{_BASE}/works/https://doi.org/{m.group(1)}"
-    # Bare DOI
-    if _DOI_RE.match(s):
-        return f"{_BASE}/works/https://doi.org/{s}"
+    for scheme, value in aliases.classify(seed):
+        if scheme == "openalex":
+            return f"{_BASE}/works/{value}"
+        if scheme == "arxiv":
+            return f"{_BASE}/works/https://arxiv.org/abs/{value}"
+        if scheme == "doi":
+            return f"{_BASE}/works/https://doi.org/{value}"
     raise OpenAlexError(
         f"Cannot resolve seed '{seed}' to OpenAlex. "
         "Provide an arxiv ID, DOI, or OpenAlex Work ID."
@@ -134,13 +107,6 @@ def fetch_work(seed: str) -> dict:
 def _dict(x) -> dict:
     """`x` if it is a dict, else {}: OpenAlex sends some keys as null, not absent."""
     return x if isinstance(x, dict) else {}
-
-
-# An OpenAlex work id, anchored at the start of the string: `W` and digits (`W123`), optionally
-# preceded by exactly `https://openalex.org/` or `http://openalex.org/`, then optional
-# trailing whitespace. Any other prefix or host is refused. `research_index.identity` uses
-# this same object for the `openalex` alias.
-WORK_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)\s*$")
 
 
 def has_work_id(w) -> bool:
