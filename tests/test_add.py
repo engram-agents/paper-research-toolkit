@@ -28,8 +28,8 @@ def test_suggest_bibkey_openalex_fallback():
 
 
 def test_suggest_bibkey_evidence_id_last_resort():
-    key = add.suggest_bibkey(evidence_id="ev_0042")
-    assert key == "ev_0042"
+    key = add.suggest_bibkey(evidence_id="src-0042")
+    assert key == "src-0042"
 
 
 def test_suggest_bibkey_empty_returns_empty():
@@ -46,7 +46,7 @@ def test_build_entry_from_arxiv_basic():
         "primary_category": "cs.AI",
         "comment": "10 pages",
     }
-    entry = add.build_entry_from_arxiv(meta, "arxiv-2501.13956", "ev_0058")
+    entry = add.build_entry_from_arxiv(meta, "arxiv-2501.13956", "src-0058")
     assert entry.entry_type == "misc"
     assert entry.key == "arxiv-2501.13956"
     assert entry.fields["title"] == "Zep Paper"
@@ -56,7 +56,7 @@ def test_build_entry_from_arxiv_basic():
     assert entry.fields["eprint"] == "2501.13956"
     assert entry.fields["archivePrefix"] == "arXiv"
     assert entry.fields["primaryClass"] == "cs.AI"
-    assert "ev_0058" in entry.fields["note"]
+    assert "src-0058" in entry.fields["note"]
     assert "10 pages" in entry.fields["note"]
 
 
@@ -79,7 +79,7 @@ def test_build_entry_from_openalex_with_arxiv_id():
         "venue": "arXiv",
         "landing_page": "https://arxiv.org/abs/2501.13956",
     }
-    entry = add.build_entry_from_openalex(summary, "arxiv-2501.13956", "ev_0058")
+    entry = add.build_entry_from_openalex(summary, "arxiv-2501.13956", "src-0058")
     assert entry.fields["eprint"] == "2501.13956"
     assert entry.fields["archivePrefix"] == "arXiv"
     assert entry.fields["doi"] == "10.1/abc"
@@ -131,12 +131,12 @@ def test_add_paper_writes_manifest(monkeypatch):
         result = add.add_paper(
             "2501.13956", bib_path,
             manifest_path=manifest_path,
-            evidence_id="ev_9999",
+            evidence_id="src-9999",
             quiet=True,
         )
         assert result["status"] == "added"
         m_text = manifest_path.read_text()
-        assert "ev_9999" in m_text
+        assert "src-9999" in m_text
         assert "arxiv-2501.13956" in m_text
         assert "Mock Title" in m_text
 
@@ -188,7 +188,7 @@ def test_add_paper_refuses_openalex_work_without_id(monkeypatch, bad, bib_exists
             bib_path.write_bytes(b"@misc{old,\n  title = {Old},\n}\n")
         before = bib_path.read_bytes() if bib_exists else None
         result = add.add_paper("10.1234/abc", bib_path,
-                               manifest_path=manifest_path, evidence_id="ev_1", quiet=True)
+                               manifest_path=manifest_path, evidence_id="src-1", quiet=True)
         assert result["status"] == "error"
         assert "without an OpenAlex work id" in result["error"]
         assert "10.1234/abc" in result["error"]

@@ -1,8 +1,12 @@
 # bibtoolkit
 
-Agent-friendly paper-research CLI: snowball search, BibTeX append, citation-graph traversal.
+Agent-friendly paper-research tools. The package installs three command-line tools:
 
-Built for AI agents (Claude Code, Gemini CLI, Codex, anything that can shell out) to do paper research with provenance — discover candidates from a citation graph, capture metadata into a flat `.bib` file, and stay out of the agent's way.
+- `ri`: the research index, the main tool. A per-user local index of papers with a weekly fetch, triage and read loop.
+- `bib-add`: fetch a paper's metadata and append it to a `.bib` file.
+- `bib-snowball`: rank candidate papers from the citation graph around seed papers.
+
+Built for AI agents (Claude Code, Gemini CLI, Codex, anything that can shell out) to do paper research with provenance, and stay out of the agent's way.
 
 ## Why
 
@@ -16,13 +20,15 @@ Most citation managers (Zotero, Mendeley, EndNote, Paperpile) optimize for **hum
 pip install -e .
 ```
 
-Two CLIs are installed: `bib-snowball` and `bib-add`.
+`pip install -e .` installs all three CLIs: `ri`, `bib-snowball` and `bib-add` (the `[project.scripts]` table in `pyproject.toml`).
 
 ## Configuration
 
-Optional environment variable:
+Optional environment variables (the code reads these three and no others):
 
 - `OPENALEX_CONTACT_EMAIL` — your project email. When set, OpenAlex routes requests through the polite-pool (priority queue, more reliable). Without it, calls go anonymous (still works, lower priority + tighter rate limits). Recommended.
+- `RESEARCH_INDEX_HOME` — the directory that holds the `ri` index file. Default: `~/.research-index`. The index is `$RESEARCH_INDEX_HOME/index.db`; `--db PATH` on any `ri` command overrides it.
+- `RESEARCH_INDEX_BY` — the default for the `--by` flag of `ri`, the name recorded on the events a command writes. Default: empty.
 
 ## Tools
 
@@ -62,7 +68,7 @@ bib-add 2501.13956
 bib-add 2501.13956 \
     --bib paper_research/citations.bib \
     --manifest paper_research/citations.manifest \
-    --evidence-id ev_0058
+    --evidence-id src-0058
 
 # Override the auto-derived bibkey
 bib-add 2501.13956 --bibkey "Zep2025"
@@ -75,9 +81,9 @@ Bibkey scheme (default):
 - DOI → `doi-{slug}`
 - OpenAlex → `oa-W12345`
 
-## research-index (preview)
+## research-index (ri)
 
-`ri` is a per-user local index of papers, installed with this package. It keeps one record per paper and an append-only log of events (discovered, cited, linked, read, dismissed). Current state is always computed from the events. A BibTeX file and an evidence manifest are outputs of the index.
+`ri` is a per-user local index of papers, installed with this package. It keeps one record per paper and an append-only log of events (discovered, cited, linked, read, dismissed, triaged, shown). Current state is always computed from the events. A BibTeX file and an evidence manifest are outputs of the index.
 
 Papers are identified by aliases (DOI, arXiv id, OpenAlex id, url). The same paper under different id forms lands on one record; an arXiv DOI (`10.48550/arxiv.<id>`) also counts as the arXiv id. DOI, arXiv id and OpenAlex id each name one paper; a url is weaker, because a repo or project page can name several papers. A url never joins two papers that each have a DOI, arXiv id or OpenAlex id: they stay two records and are flagged as possibly the same. A url still joins a record that has none of those ids. Two papers that only share a title are never merged; they are flagged as possibly the same, and `ri show` lists those pairs.
 
@@ -98,9 +104,117 @@ A `linked` event with no project is about the paper itself, so it appears in the
 
 `import-bib` keeps undelimited BibTeX values undelimited (`month = may`, `year = 2020`), and `bib-add` writes `month` that way, because `{may}` is the literal text and not the month macro. It refuses a file that holds an `@string` or `@preamble` entry (in braces or in parentheses), an entry delimited by parentheses (`@misc(key, ...)`), a value that is a `#` concatenation starting with a braced or quoted part (`"x" # jan`), a `#` with nothing after it (`month = jan #`), or a `{` or `"` that is never closed, because `ri bib` could not write those back. It also refuses an entry without a key or without fields (`@misc{key}`), text inside an entry that is not part of a field (a name with no `=`, text after a value), and a field written twice in one entry, because each would be lost or silently overridden; nothing is written. A `#` concatenation that starts undelimited (`month = jan # " 1, 2026"`) is read as one expression, commas and newlines inside its parts included, and comes back verbatim. A quoted `"..."` value comes back braced, which BibTeX treats the same.
 
-Every command takes `--json` and `--db PATH`. The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id whose current state differs from the row. A row with only the `evidence_id` and `bibkey` columns is read with an empty url and title and is written back with all four columns.
+Every command accepts `--json` and `--db PATH`. `--json` switches the output to JSON, except for `triage export`, which always prints JSON lines, and for `bib` and `manifest` when `--out` is given (they write the file and print nothing). The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id whose current state differs from the row. A row with only the `evidence_id` and `bibkey` columns is read with an empty url and title and is written back with all four columns.
 
 Storage: one SQLite file at `$RESEARCH_INDEX_HOME/index.db` (default `~/.research-index/index.db`). The data never lives in this repository.
+
+### The weekly loop
+
+One pass, in order. `RUN` is the id of the fetch run: `ri fetch` prints it on its first line (`run <id> (since ...)`), and with `--json` it is the `run` key of the output. Every command except `triage import` stamps the events it writes with its own run id (`fetch` stamps its `discovered` events with the fetch run's id; `surprise` stamps its `shown` events with the draw's own id). `triage import` stamps its `triaged` events with the fetch run's id, the one you give in `--run`; `triage export` also takes the fetch run's id in `--run` and writes nothing.
+
+```bash
+# 1. fetch: query OpenAlex and arXiv for each topic (see topics.json below)
+ri fetch --topics topics.json --by my-agent --json > fetch.json     # RUN is the "run" key
+ri fetch --topics topics.json --dry                                  # same, writes no works or events
+
+# 2. hand the new, untriaged papers to a triage reader (any agent or script)
+ri triage export --run RUN > batch.jsonl
+
+# 3. the reader writes one verdict per exported paper (the contract is below), then:
+ri triage import --run RUN --by triage-reader verdicts.jsonl
+
+# 4. look at what is worth reading
+ri backlog
+ri surprise
+
+# 5. act on it
+ri read 42 --depth skim --notes "worth a second pass"
+ri dismiss 43 --reason "off topic"
+
+# 6. when a paper goes into a project
+ri cite 42 --project paper-a
+ri bib --project paper-a --out refs.bib
+```
+
+`read`, `dismiss`, `cite`, `link` and `show` name a paper by work id (the number `backlog` and `surprise` print) or by any alias (DOI, arXiv id, OpenAlex id, url). `add` takes an arXiv id, DOI or OpenAlex id, not a work id. `ri fetch` also takes `--since YYYY-MM-DD`.
+
+### topics.json
+
+`--topics` is a JSON list of objects with the fields `name`, `why`, `openalex` and `arxiv`:
+
+```json
+[
+  {
+    "name": "retrieval-evaluation",
+    "why": "How retrieval systems are benchmarked",
+    "openalex": "retrieval benchmark",
+    "arxiv": "retrieval AND benchmark"
+  }
+]
+```
+
+- `name` (required, a non-empty string): the topic's name. It is recorded on each `discovered` event the topic finds, shown in the fetch report, and matched by `ri search --topic`.
+- `why`: a note for you. It may hold any value; `ri` ignores it and does not check it.
+- `openalex` (a string): the query, passed to OpenAlex as a `title_and_abstract.search` filter, together with a `from_publication_date` filter set to `--since`. It may not contain a comma. An empty or missing value skips OpenAlex for this topic; a value of only spaces is not treated as empty and is sent to OpenAlex as written (a spaces-only `arxiv` value is refused). That difference is tracked in issue #8 of this repository. One call is made per topic: it reads the newest 200 matches (OpenAlex's page maximum).
+- `arxiv` (a string): phrases joined by ` AND `. Each phrase is searched in all fields, as an exact phrase. It may not hold a double quote (`ri` quotes the phrases for you), an empty phrase, or any whitespace other than the plain space. An empty or missing value skips arXiv for this topic. `ri` reads at most 5 pages of 40 results per topic.
+
+A topics file that breaks these rules is refused before any query is made (exit status 2).
+
+### What `ri fetch` does
+
+- **`--since`** is a date, `YYYY-MM-DD`; the default is 7 days ago (UTC). It filters **by publication date**: the papers kept are those published on or after it.
+- **A paper already in the index** (matched by the identity rules above) is counted as re-found (`refound` in the JSON, `re-found` in the text), not added again. Its run still gets a `discovered` event, so a re-found paper that was never triaged appears in that run's export.
+- **`--dry`** fetches and reports, and writes no works or events. It still opens the index, so on a home with no index yet it creates an empty `index.db` (the schema, no rows).
+- **Exit status:** 0 when clean; 3 when any source failed or fell short; what was fetched is still written (unless `--dry`). A failure is a failed call, or a paper whose ids clash with two papers already in the index. A shortfall is one of three things. OpenAlex: an answer with more matches than the page held. arXiv: a walk that read all 5 pages without seeing a paper older than `--since`, when the feed's own total does not show that the walk reached the end (`TRUNCATED arxiv ...`); or a page shorter than 40 with no paper older than `--since` seen, when the feed's total does not explain the short page, or the feed gave no total (`SHORT arxiv ...`). A walk that hits the page cap but saw an older paper, or whose total shows it reached the end, is clean. 2 is a usage error or any other `ERROR:` the command prints. Rows skipped or dropped for having no usable id or date are reported but do not change the status.
+- **Advice: overlap your windows.** The sources can index a paper some time after its publication date, so a window that starts exactly where the last one ended can miss it. Start each window a few days before the last one ended. The overlap costs no triage work: `ri triage export` skips every paper that already has a verdict.
+
+### The triage contract
+
+`ri` does no triage itself. It exports papers, a triage reader (an agent, a script, a person) judges them, and `ri` imports the verdicts. What `ri triage export` and `ri triage import` accept is exact:
+
+- **Export rows** are JSON lines with the keys `work_id`, `title`, `abstract`, `date`, `venue`, `url` and `topics`. They hold the works discovered in the run `--run` names that have no triage verdict in any run, in work-id order. A run with no `discovered` events is an error.
+- **Verdict lines** are JSON objects, one per line, each with the keys `work_id`, `on_target`, `rank`, `why` and `topic`. (A line with extra keys is accepted and the extra keys are dropped.)
+  - `work_id`: an integer from that run's export set.
+  - `on_target`: a JSON boolean, `true` or `false`.
+  - `rank`: a positive integer or `null`. It must be `null` when `on_target` is `false`. Among the on-target lines of one file, no two may share a rank. Uniqueness is per file, not across imports: two imports may each give rank 1, and `ri backlog` then orders equal ranks by work id.
+  - `why` and `topic`: strings.
+- **Every exported work needs exactly one verdict.** A missing verdict, a repeated `work_id` or a `work_id` outside the export set is an error.
+- **All or nothing.** One problem anywhere refuses the whole file and writes nothing. The errors are listed one per line, each naming a line number or a work id.
+- **No re-triage.** A paper that already has a verdict cannot be triaged again; export skips it and import refuses it.
+- **`--by NAME` is required** on import (or set `RESEARCH_INDEX_BY`): it records who the triage reader was.
+- **Lines split on `\n` only** (one trailing `\r` is removed, blank lines are skipped), so a `why` that holds the Unicode line separator U+2028 stays on one line.
+
+A valid two-line verdict file for an export of two papers (work ids 7 and 9):
+
+```json
+{"work_id": 7, "on_target": true, "rank": 1, "why": "Introduces a benchmark for the topic.", "topic": "retrieval-evaluation"}
+{"work_id": 9, "on_target": false, "rank": null, "why": "About ranking in search ads, not the topic.", "topic": "retrieval-evaluation"}
+```
+
+A verdict is the triage reader's direction for what to read, not a finding about the paper.
+
+### The other commands
+
+- **`ri snowball SEED...`** adds papers from the citation graph around the seeds (an arXiv id or arxiv.org url, a DOI or doi.org url, or an OpenAlex work id such as `W2741809807`). A seed not yet in the index is added first. An openalex.org url is added to the index but is not followed: the traversal warns "cannot resolve seed" and skips it, and the exit status is still 0 (tracked as issue #9 of this repository). `--depth N` (default 1), `--direction forward|backward|both` (default `both`), `--limit-per-hop N` (default 50) and `--top N` (default 30, how many of the ranked candidates are added). `--depth`, `--limit-per-hop` and `--top` must each be at least 1. The ranking is the one `bib-snowball` uses. Added papers get a `discovered` event with source `snowball`.
+- **`ri search QUERY`** is a full-text search of titles, abstracts and your notes (the notes of `read`, `dismiss`, `add --note` and triage `why`). Terms are whole words, matched without regard to case, with no prefix or wildcard matching. Every term must match in the title and abstract taken together, or every term must match inside one single note; terms split between a title and a note, or between two notes, match nothing. `--topic NAME` keeps works discovered under that topic or given it by triage. `--stage` keeps one stage: `cited`, `read`, `dismissed`, `on-target`, `off-target` or `discovered`. `--limit N` defaults to 20. Results are newest first and show which fields matched.
+- **`ri backlog`** lists the papers triaged on target and not yet read or dismissed: ranked ones first, by rank, then unranked ones, newest first. `--topic NAME` keeps papers whose triage topic is that name (the topics fetch found them under do not count). `--limit N` caps the list.
+- **`ri surprise`** draws papers from the backlog, spread over topics and weighted toward the better ranks, so a long backlog does not always show the same few. `--n N` is how many (default 3); `--seed N` fixes the random choices of the draw (without it, a random seed is chosen and printed). The same seed gives the same picks only on the same index state: each pick is recorded as a `shown` event, and papers shown in the last four draws (a draw that picked nothing records no `shown` event and does not count) come last, so a second draw with the same seed on the same index can return other papers. Papers shown in the last four draws are shown again only to fill the draw. The topic spread and the rank weights apply to the papers not shown recently; the papers that fill the draw are taken in order of how long ago they were shown.
+- **`ri show ID`** prints a work, its aliases, any possibly-same pairs and its full event history.
+- **`ri stats`** prints counts of works, aliases, possibly-same pairs and events, and the funnel: how many works were discovered, triaged on target, read and cited, overall and per topic.
+
+### Privacy
+
+The index is one local SQLite file, outside this repository. Notes, dismiss reasons, triage `why` text and link refs may hold private references, so treat the file as private data, and do not commit or share it.
+
+### Limits
+
+What `ri` does not do:
+
+- It downloads no PDFs and stores no full text; it keeps a paper's metadata and abstract.
+- It has no embedding or semantic search; `ri search` matches words.
+- It has no web UI.
+- It has no shared team index; the index is per user.
+- It never merges two papers on a matching title alone: such pairs are flagged as possibly the same, and `ri show` lists them.
 
 ## Architecture
 
@@ -114,6 +228,17 @@ bibtoolkit/
 ├── _openalex.py      # OpenAlex API client + citation graph primitives
 ├── snowball.py       # bib-snowball CLI: citation-graph BFS + ranking
 └── add.py            # bib-add CLI: fetch + append-with-dedup
+
+research_index/       # the `ri` CLI; reuses the bibtoolkit clients
+├── cli.py            # the `ri` command line: parser and one function per command
+├── store.py          # SQLite schema, work upsert with alias identity, append-only events
+├── identity.py       # alias normalisation and the identity contract
+├── resolve.py        # metadata resolution through the bibtoolkit clients
+├── intake.py         # `ri fetch` (topic queries) and `ri snowball`
+├── triage.py         # triage export and the all-or-nothing verdict import
+├── questions.py      # search, backlog, surprise and the funnel
+├── bibio.py          # BibTeX import/export and the evidence manifest
+└── errors.py         # the error `ri` reports as `ERROR: ...` with exit code 2
 ```
 
 ## Development
