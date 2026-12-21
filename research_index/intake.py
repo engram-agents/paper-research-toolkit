@@ -37,8 +37,9 @@ def arxiv_search_query(text: str) -> str:
 def load_topics(path) -> list[dict]:
     """Read the topics file: a JSON list of {name, why, openalex, arxiv}.
     Grammar: arxiv: phrases joined by ' AND '; each phrase is searched in all fields as an exact phrase.
-    Refused: an arxiv value that is blank, has an empty phrase, holds a double quote, or holds
-    whitespace or a control character other than the plain space."""
+    Refused: an openalex value that is blank (only spaces); an arxiv value that is blank, has an
+    empty phrase, holds a double quote, or holds whitespace or a control character other than
+    the plain space. "" and null (or a missing key) mean "no query for that source"."""
     try:
         topics = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -51,6 +52,8 @@ def load_topics(path) -> list[dict]:
         for key in ("openalex", "arxiv"):
             if t.get(key) is not None and not isinstance(t[key], str):
                 raise CliError(f"topic {t['name']!r}: {key!r} must be a string")
+        if t.get("openalex") and not t["openalex"].strip():    # "" and null: no OpenAlex query
+            raise CliError(f"topic {t['name']!r}: the openalex query is empty")
         if t.get("arxiv"):                  # "" and null mean "no arxiv query": fetch skips them
             ax = t["arxiv"].strip()
             if not ax or any(not p.strip() for p in f" {ax} ".split(" AND ")):
@@ -242,7 +245,10 @@ def fetch_text(res: dict) -> str:
 def snowball(conn, seeds: list[str], depth: int, direction: str, limit_per_hop: int, top: int,
              run: str, by: str = "") -> dict:
     """Seeds not in the index are added first; the traversal and its score are
-    `bibtoolkit.snowball.snowball`; the top candidates are added as `discovered` / snowball."""
+    `bibtoolkit.snowball.snowball`; the top candidates are added as `discovered` / snowball.
+    A seed the traversal cannot follow is listed in `seeds_skipped` (a seed this call added to
+    the index stays there). If no seed can be followed the traversal raises and this raises
+    `CliError`; the caller's `main` rolls the connection back, so nothing is written."""
     seeds_added = []
     for s in seeds:
         if store.find_work(conn, s) is None:
@@ -251,9 +257,10 @@ def snowball(conn, seeds: list[str], depth: int, direction: str, limit_per_hop: 
             store.add_event(conn, wid, "discovered",
                             {"source": "manual", "via": "snowball seed"}, by, run)
             seeds_added.append({"work_id": wid, "title": rec.get("title", "")})
+    seeds_skipped: list[dict] = []
     try:
         results = _snowball.snowball(seeds, depth=depth, direction=direction,
-                                     limit_per_hop=limit_per_hop)
+                                     limit_per_hop=limit_per_hop, skipped=seeds_skipped)
     except (_openalex.OpenAlexError, ValueError) as e:
         raise CliError(f"snowball failed: {e}") from e
     added, known = [], []
@@ -266,4 +273,4 @@ def snowball(conn, seeds: list[str], depth: int, direction: str, limit_per_hop: 
         (added if _count(conn) > before else known).append(
             {"work_id": wid, "title": c.get("title", ""), "score": c.get("score")})
     return {"run": run, "seeds_added": seeds_added, "candidates": len(results),
-            "added": added, "known": known}
+            "added": added, "known": known, "seeds_skipped": seeds_skipped}

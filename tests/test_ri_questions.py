@@ -367,7 +367,7 @@ def _cand(n, **kw):
 def test_t12_snowball_adds_top_n_as_discovered_and_adds_missing_seed_first(conn, db, monkeypatch):
     calls = {}
 
-    def fake(seeds, depth=1, direction="both", limit_per_hop=50):
+    def fake(seeds, depth=1, direction="both", limit_per_hop=50, skipped=None):
         calls.update(seeds=seeds, depth=depth, direction=direction, limit=limit_per_hop)
         return [_cand(1), _cand(2), _cand(3)]
 
@@ -396,7 +396,7 @@ def test_t12_snowball_adds_top_n_as_discovered_and_adds_missing_seed_first(conn,
 
 def test_snowball_default_top_is_30_and_known_candidates_are_reported(conn, db, monkeypatch):
     monkeypatch.setattr(_snowball, "snowball",
-                        lambda seeds, depth=1, direction="both", limit_per_hop=50:
+                        lambda seeds, depth=1, direction="both", limit_per_hop=50, skipped=None:
                         [_cand(n) for n in range(1, 41)])
     add_work(conn, "Already", doi="10.9/c1")
     # the seed is in the index, so no resolve is needed
@@ -415,6 +415,94 @@ def test_snowball_failure_is_a_clean_error(conn, db, monkeypatch):
     add_work(conn, "Seed", doi="10.1/seed")
     rc, out, err = run_cli("snowball", "10.1/seed", "--db", db)
     assert rc == 2 and "down" in err
+
+
+# ---- a seed that cannot be followed is reported, never silent ----
+
+@pytest.fixture
+def oa_net(monkeypatch):
+    """Fake OpenAlex for the real traversal. `oa_net[seed]` is a work or an Exception."""
+    from bibtoolkit import _openalex
+    from .ri_fakes import oa_work
+    works = {}
+
+    def fetch_work(seed):
+        v = works[seed]
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+    monkeypatch.setattr(_openalex, "fetch_work", fetch_work)
+    monkeypatch.setattr(_openalex, "fetch_works_batch",
+                        lambda ids: [oa_work(9, "Cited by the seed")])
+    return works
+
+
+def _followed_seed(n=1):
+    from .ri_fakes import oa_work
+    return {**oa_work(n, f"Seed {n}"), "referenced_works": ["https://openalex.org/W9"]}
+
+
+def test_ri_snowball_with_no_followable_seed_exits_2_and_writes_nothing(conn, db, oa_net,
+                                                                       monkeypatch):
+    from bibtoolkit import _openalex
+    add_work(conn, "Known", doi="10.1/known")
+    monkeypatch.setattr(resolve, "resolve", lambda s: {"title": "New seed", "doi": "10.2/new"})
+    oa_net.update({"10.1/known": _openalex.OpenAlexError("HTTP 404"),
+                   "10.2/new": _openalex.OpenAlexError("timed out")})
+    before = counts(conn)
+    rc, out, err = run_cli("snowball", "10.1/known", "10.2/new", "--db", db)
+    assert rc == 2 and "snowball failed" in err
+    assert "10.1/known" in err and "10.2/new" in err and "timed out" in err
+    c = store.connect(db)
+    try:
+        assert counts(c) == before and store.find_work(c, "10.2/new") is None
+    finally:
+        c.close()
+
+
+def test_ri_snowball_with_a_skipped_seed_exits_3_and_names_it(conn, db, oa_net, monkeypatch):
+    from bibtoolkit import _openalex
+    add_work(conn, "Good seed", doi="10.1/ok")
+    monkeypatch.setattr(resolve, "resolve", lambda s: {"title": "Bad seed", "doi": "10.2/bad"})
+    oa_net.update({"10.1/ok": _followed_seed(), "10.2/bad": _openalex.OpenAlexError("HTTP 404")})
+    rc, out, err = run_cli("snowball", "10.1/ok", "10.2/bad", "--db", db, "--direction",
+                           "backward", "--json")
+    assert rc == 3, err
+    res = json.loads(out)
+    assert res["seeds_skipped"] == [{"seed": "10.2/bad", "reason": "HTTP 404"}]
+    assert len(res["added"]) == 1                       # the rest of the run is kept
+    assert [r["title"] for r in res["seeds_added"]] == ["Bad seed"]
+    c = store.connect(db)
+    try:                                                # the seed ri added stays, with its event
+        wid = store.find_work(c, "10.2/bad")
+        assert wid is not None and store.find_work(c, "W9") is not None
+        assert [e["data"]["via"] for e in store.events_of(c, wid)
+                if e["kind"] == "discovered"] == ["snowball seed"]
+    finally:
+        c.close()
+
+
+def test_ri_snowball_text_output_names_the_skipped_seed(conn, db, oa_net):
+    from bibtoolkit import _openalex
+    add_work(conn, "Good seed", doi="10.1/ok")
+    add_work(conn, "Bad seed", doi="10.2/bad")
+    oa_net.update({"10.1/ok": _followed_seed(), "10.2/bad": _openalex.OpenAlexError("HTTP 404")})
+    rc, out, err = run_cli("snowball", "10.1/ok", "10.2/bad", "--db", db, "--direction",
+                           "backward")
+    assert rc == 3, err
+    assert "seed skipped: 10.2/bad\tHTTP 404" in out.splitlines()
+
+
+def test_ri_snowball_with_no_seed_skipped_exits_0_and_lists_none(conn, db, oa_net):
+    add_work(conn, "Good seed", doi="10.1/ok")
+    oa_net["10.1/ok"] = _followed_seed()
+    rc, out, err = run_cli("snowball", "10.1/ok", "--db", db, "--direction", "backward",
+                           "--json")
+    assert rc == 0, err
+    assert json.loads(out)["seeds_skipped"] == []
+    rc, out, err = run_cli("snowball", "10.1/ok", "--db", db, "--direction", "backward")
+    assert rc == 0 and "seed skipped" not in out
 
 
 # ---------------- stats funnel ----------------

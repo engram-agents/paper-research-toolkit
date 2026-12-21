@@ -18,7 +18,8 @@ from typing import Iterator, Optional
 
 import requests
 
-from . import _config
+from . import _config, aliases
+from .aliases import WORK_ID_RE  # the one work-id pattern; defined in `aliases`
 
 _BASE = "https://api.openalex.org"
 _PER_PAGE = 200  # OpenAlex maximum
@@ -63,41 +64,48 @@ def _get_json(url: str, params: Optional[dict] = None, timeout: int = 30) -> dic
 # ── ID resolution ─────────────────────────────────────────────────────────
 
 
-_ARXIV_ID_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v\d+)?$")
-_OPENALEX_WORK_RE = re.compile(r"^W\d+$")
-_DOI_RE = re.compile(r"^10\.\d{4,9}/[\w.()/:-]+$", re.IGNORECASE)
+_DOI_UNSAFE = re.compile(r"[#?\s]")
+
+
+def _quote_doi(doi: str) -> str:
+    """Percent-encode the characters of a DOI that would change the request.
+
+    `#` (a fragment, never sent), `?` (a query) and whitespace each make the URL name another
+    identifier than the DOI. `%` is kept as written: a `%XX` in a DOI link is an escape (as in
+    a browser, and as before this fix), and encoding it again would break the link. Every
+    other character, `/` included, is kept: a
+    live check (a real DOI with parentheses, `:`, `<`, `>` and `;`) resolved to one work id
+    unencoded and fully encoded alike, so an ordinary DOI's URL stays as it was.
+    """
+    return _DOI_UNSAFE.sub(lambda m: urllib.parse.quote(m.group(), safe=""), doi)
 
 
 def normalize_seed(seed: str) -> str:
     """Convert a user-supplied seed into an OpenAlex /works/{id} URL.
 
-    Accepts:
+    Reads the seed with `aliases.classify`, the grammar the research index uses, and takes the
+    first doi, arxiv or openalex alias it yields. So every form the index accepts as one of
+    those ids is a seed:
       - OpenAlex Work IDs:   W2741809807
+      - OpenAlex work URLs:  https://openalex.org/W2741809807 (http too; the host must be
+                             exactly openalex.org, see `aliases.WORK_ID_RE`)
       - arxiv IDs:           2501.13956 (with optional v1 suffix)
-      - arxiv URLs:          https://arxiv.org/abs/2501.13956 etc.
+      - arxiv URLs:          https://arxiv.org/abs/2501.13956 etc. (any case)
+      - arxiv prefix:        arxiv:2501.13956 (any case, optional space after the colon)
       - DOIs:                10.1234/xyz
-      - DOI URLs:            https://doi.org/10.1234/xyz
+      - DOI URLs:            https://doi.org/10.1234/xyz (also dx.doi.org, http)
+      - DOI prefix:          doi:10.1234/xyz (any case, optional space after the colon)
+    A DOI is lowercased, as the index stores it, and any `#`, `?` or whitespace in it is
+    percent-encoded in the URL (`_quote_doi`). A seed with no doi, arxiv or openalex id
+    (empty, free text, a url that names none) raises OpenAlexError.
     """
-    s = seed.strip()
-    # OpenAlex Work ID
-    if _OPENALEX_WORK_RE.match(s):
-        return f"{_BASE}/works/{s}"
-    # arxiv URL → extract ID
-    m = re.search(r"arxiv\.org/(?:abs|html|pdf)/(\d{4}\.\d{4,5})", s)
-    if m:
-        return f"{_BASE}/works/https://arxiv.org/abs/{m.group(1)}"
-    # bare arxiv ID
-    if _ARXIV_ID_RE.match(s):
-        # Strip vN suffix
-        bare = _ARXIV_ID_RE.match(s).group(1)
-        return f"{_BASE}/works/https://arxiv.org/abs/{bare}"
-    # DOI URL → DOI
-    m = re.search(r"doi\.org/(.+)$", s, re.IGNORECASE)
-    if m:
-        return f"{_BASE}/works/https://doi.org/{m.group(1)}"
-    # Bare DOI
-    if _DOI_RE.match(s):
-        return f"{_BASE}/works/https://doi.org/{s}"
+    for scheme, value in aliases.classify(seed):
+        if scheme == "openalex":
+            return f"{_BASE}/works/{value}"
+        if scheme == "arxiv":
+            return f"{_BASE}/works/https://arxiv.org/abs/{value}"
+        if scheme == "doi":
+            return f"{_BASE}/works/https://doi.org/{_quote_doi(value)}"
     raise OpenAlexError(
         f"Cannot resolve seed '{seed}' to OpenAlex. "
         "Provide an arxiv ID, DOI, or OpenAlex Work ID."
@@ -108,7 +116,7 @@ def normalize_seed(seed: str) -> str:
 
 
 def fetch_work(seed: str) -> dict:
-    """Fetch a single OpenAlex Work by arxiv ID, DOI, or OpenAlex ID."""
+    """Fetch a single OpenAlex Work by any seed form `normalize_seed` accepts."""
     url = normalize_seed(seed)
     return _get_json(url)
 
@@ -116,13 +124,6 @@ def fetch_work(seed: str) -> dict:
 def _dict(x) -> dict:
     """`x` if it is a dict, else {}: OpenAlex sends some keys as null, not absent."""
     return x if isinstance(x, dict) else {}
-
-
-# An OpenAlex work id, anchored at the start of the string: `W` and digits (`W123`), optionally
-# preceded by exactly `https://openalex.org/` or `http://openalex.org/`, then optional
-# trailing whitespace. Any other prefix or host is refused. `research_index.identity` uses
-# this same object for the `openalex` alias.
-WORK_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)\s*$")
 
 
 def has_work_id(w) -> bool:

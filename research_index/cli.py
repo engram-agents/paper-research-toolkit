@@ -179,7 +179,9 @@ def cmd_snowball(args, conn):
          f"(of {res['candidates']} candidates)"] +
         [f"seed added: {r['work_id']}\t{r['title']}" for r in res["seeds_added"]] +
         ["added:"] * bool(res["added"]) + [row(r) for r in res["added"]] +
-        ["already known:"] * bool(res["known"]) + [row(r) for r in res["known"]]))
+        ["already known:"] * bool(res["known"]) + [row(r) for r in res["known"]] +
+        [f"seed skipped: {k['seed']}\t{k['reason']}" for k in res["seeds_skipped"]]))
+    return intake.EXIT_PARTIAL if res["seeds_skipped"] else 0
 
 
 def cmd_triage_export(args, conn):

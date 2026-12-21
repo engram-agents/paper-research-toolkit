@@ -110,3 +110,104 @@ def test_snowball_validates_direction():
     import pytest
     with pytest.raises(ValueError, match="direction"):
         snowball.snowball(["2501.13956"], direction="sideways")
+
+
+# ---------------- a seed that cannot be followed is reported ----------------
+
+import pytest
+
+from bibtoolkit import _openalex
+
+from .ri_fakes import oa_work
+
+
+@pytest.fixture
+def net(monkeypatch):
+    """Fake OpenAlex for the traversal: `net.works[seed]` is a work or an Exception."""
+    class Net:
+        works = {}
+
+    n = Net()
+    n.works = {}
+
+    def fetch_work(seed):
+        v = n.works[seed]
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+    monkeypatch.setattr(_openalex, "fetch_work", fetch_work)
+    monkeypatch.setattr(_openalex, "fetch_works_batch",
+                        lambda ids: [oa_work(9, "Cited by the seed")])
+    return n
+
+
+def _seed_work(n):
+    return {**oa_work(n, f"Seed {n}"), "referenced_works": ["https://openalex.org/W9"]}
+
+
+def test_every_seed_failing_raises_and_names_each_seed(net):
+    net.works = {"10.1/a": _openalex.OpenAlexError("HTTP 404 for a"),
+                 "10.1/b": _openalex.OpenAlexError("timed out\nfor b")}
+    skipped = []
+    with pytest.raises(_openalex.OpenAlexError) as ei:
+        snowball.snowball(["10.1/a", "10.1/b"], direction="backward", skipped=skipped)
+    msg = str(ei.value)
+    assert "10.1/a" in msg and "HTTP 404 for a" in msg
+    assert "10.1/b" in msg and "timed out for b" in msg and "\n" not in msg
+    assert [s["seed"] for s in skipped] == ["10.1/a", "10.1/b"]
+
+
+def test_every_seed_failing_raises_without_a_skipped_list_too(net):
+    net.works = {"10.1/a": _openalex.OpenAlexError("nope")}
+    with pytest.raises(_openalex.OpenAlexError, match="10.1/a"):
+        snowball.snowball(["10.1/a"], direction="backward")
+
+
+def test_one_failing_seed_is_listed_and_the_other_is_followed(net):
+    net.works = {"10.1/bad": _openalex.OpenAlexError("HTTP 404"), "10.1/ok": _seed_work(1)}
+    skipped = []
+    res = snowball.snowball(["10.1/bad", "10.1/ok"], direction="backward", skipped=skipped)
+    assert [r["title"] for r in res] == ["Cited by the seed"]
+    assert skipped == [{"seed": "10.1/bad", "reason": "HTTP 404"}]
+
+
+def test_skipped_keeps_seed_order_and_the_seed_as_given(net):
+    net.works = {"10.1/ok": _seed_work(1), " z ": _openalex.OpenAlexError("z"),
+                 "10.1/a": _openalex.OpenAlexError("a")}
+    skipped = []
+    snowball.snowball([" z ", "10.1/ok", "10.1/a"], direction="backward", skipped=skipped)
+    assert [s["seed"] for s in skipped] == [" z ", "10.1/a"]
+
+
+def test_a_seed_without_a_work_id_is_skipped_and_listed(net):
+    net.works = {"10.1/noid": {"id": None, "title": "x"}, "10.1/ok": _seed_work(1)}
+    skipped = []
+    res = snowball.snowball(["10.1/noid", "10.1/ok"], direction="backward", skipped=skipped)
+    assert res and [s["seed"] for s in skipped] == ["10.1/noid"]
+    assert "work id" in skipped[0]["reason"]
+
+
+def test_only_a_seed_without_a_work_id_raises(net):
+    net.works = {"10.1/noid": {"id": None}}
+    with pytest.raises(_openalex.OpenAlexError, match="10.1/noid"):
+        snowball.snowball(["10.1/noid"], direction="backward")
+
+
+def test_no_seeds_is_a_value_error():
+    with pytest.raises(ValueError, match="no seeds given"):
+        snowball.snowball([])
+
+
+def test_bib_snowball_exits_2_with_error_when_no_seed_resolves(net, capsys):
+    net.works = {"10.1/a": _openalex.OpenAlexError("HTTP 404")}
+    assert snowball.main(["10.1/a", "--direction", "backward"]) == 2
+    err = capsys.readouterr().err
+    assert "ERROR:" in err and "10.1/a" in err and "HTTP 404" in err
+
+
+def test_bib_snowball_exits_0_and_warns_when_only_some_seeds_resolve(net, capsys):
+    net.works = {"10.1/bad": _openalex.OpenAlexError("HTTP 404"), "10.1/ok": _seed_work(1)}
+    assert snowball.main(["10.1/bad", "10.1/ok", "--direction", "backward"]) == 0
+    cap = capsys.readouterr()
+    assert "WARN: cannot resolve seed '10.1/bad'" in cap.err and "Cited by the seed" in cap.out
