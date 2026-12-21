@@ -68,7 +68,7 @@ bib-add 2501.13956
 bib-add 2501.13956 \
     --bib paper_research/citations.bib \
     --manifest paper_research/citations.manifest \
-    --evidence-id ev_0058
+    --evidence-id src-0058
 
 # Override the auto-derived bibkey
 bib-add 2501.13956 --bibkey "Zep2025"
