@@ -104,7 +104,7 @@ A `linked` event with no project is about the paper itself, so it appears in the
 
 `import-bib` keeps undelimited BibTeX values undelimited (`month = may`, `year = 2020`), and `bib-add` writes `month` that way, because `{may}` is the literal text and not the month macro. It refuses a file that holds an `@string` or `@preamble` entry (in braces or in parentheses), an entry delimited by parentheses (`@misc(key, ...)`), a value that is a `#` concatenation starting with a braced or quoted part (`"x" # jan`), a `#` with nothing after it (`month = jan #`), or a `{` or `"` that is never closed, because `ri bib` could not write those back. It also refuses an entry without a key or without fields (`@misc{key}`), text inside an entry that is not part of a field (a name with no `=`, text after a value), and a field written twice in one entry, because each would be lost or silently overridden; nothing is written. A `#` concatenation that starts undelimited (`month = jan # " 1, 2026"`) is read as one expression, commas and newlines inside its parts included, and comes back verbatim. A quoted `"..."` value comes back braced, which BibTeX treats the same.
 
-Every command takes `--json` and `--db PATH`. The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id whose current state differs from the row. A row with only the `evidence_id` and `bibkey` columns is read with an empty url and title and is written back with all four columns.
+Every command accepts `--json` and `--db PATH`. `--json` switches the output to JSON, except for `triage export`, which always prints JSON lines, and for `bib` and `manifest` when `--out` is given (they write the file and print nothing). The manifest is a TSV with the header `evidence_id`, `bibkey`, `url`, `title`; `import-bib` writes a link event for each row that has an evidence id whose current state differs from the row. A row with only the `evidence_id` and `bibkey` columns is read with an empty url and title and is written back with all four columns.
 
 Storage: one SQLite file at `$RESEARCH_INDEX_HOME/index.db` (default `~/.research-index/index.db`). The data never lives in this repository.
 
@@ -136,7 +136,7 @@ ri cite 42 --project paper-a
 ri bib --project paper-a --out refs.bib
 ```
 
-Papers are named by work id (the number `backlog` and `surprise` print) or by any alias (DOI, arXiv id, OpenAlex id, url). `ri fetch` also takes `--since YYYY-MM-DD`.
+`read`, `dismiss`, `cite`, `link` and `show` name a paper by work id (the number `backlog` and `surprise` print) or by any alias (DOI, arXiv id, OpenAlex id, url). `add` takes an arXiv id, DOI or OpenAlex id, not a work id. `ri fetch` also takes `--since YYYY-MM-DD`.
 
 ### topics.json
 
@@ -155,7 +155,7 @@ Papers are named by work id (the number `backlog` and `surprise` print) or by an
 
 - `name` (required, a non-empty string): the topic's name. It is recorded on each `discovered` event the topic finds, shown in the fetch report, and matched by `ri search --topic`.
 - `why` (a string): a note for you. `ri` does not read it.
-- `openalex` (a string): the query, passed to OpenAlex as a `title_and_abstract.search` filter, together with a `from_publication_date` filter set to `--since`. It may not contain a comma. An empty or missing value skips OpenAlex for this topic. One call is made per topic: it reads the newest 200 matches (OpenAlex's page maximum).
+- `openalex` (a string): the query, passed to OpenAlex as a `title_and_abstract.search` filter, together with a `from_publication_date` filter set to `--since`. It may not contain a comma. An empty or missing value skips OpenAlex for this topic; a value of only spaces is not treated as empty and is sent to OpenAlex as written (a spaces-only `arxiv` value is refused). That difference is tracked in issue #8 of this repository. One call is made per topic: it reads the newest 200 matches (OpenAlex's page maximum).
 - `arxiv` (a string): phrases joined by ` AND `. Each phrase is searched in all fields, as an exact phrase. It may not hold a double quote (`ri` quotes the phrases for you), an empty phrase, or any whitespace other than the plain space. An empty or missing value skips arXiv for this topic. `ri` reads at most 5 pages of 40 results per topic.
 
 A topics file that breaks these rules is refused before any query is made (exit status 2).
