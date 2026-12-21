@@ -64,24 +64,33 @@ def _get_json(url: str, params: Optional[dict] = None, timeout: int = 30) -> dic
 
 
 _ARXIV_ID_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v\d+)?$")
-_OPENALEX_WORK_RE = re.compile(r"^W\d+$")
 _DOI_RE = re.compile(r"^10\.\d{4,9}/[\w.()/:-]+$", re.IGNORECASE)
+# The `arxiv:` and `doi:` prefixes, spelled as `research_index.identity` spells them
+# (`classify` and `_DOI_PREFIX` there); tests/test_openalex_work_id.py checks they agree.
+_ARXIV_PREFIX_RE = re.compile(r"^arxiv:", re.IGNORECASE)
+_ARXIV_ID_ANYWHERE_RE = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)")
+_DOI_PREFIX_RE = re.compile(r"^doi:\s*(.*)$", re.IGNORECASE | re.DOTALL)
 
 
 def normalize_seed(seed: str) -> str:
     """Convert a user-supplied seed into an OpenAlex /works/{id} URL.
 
-    Accepts:
+    Accepts every form `research_index.identity.classify` reads as a doi, arxiv or openalex id:
       - OpenAlex Work IDs:   W2741809807
+      - OpenAlex work URLs:  https://openalex.org/W2741809807 (http too; the host must be
+                             exactly openalex.org, see `WORK_ID_RE`)
       - arxiv IDs:           2501.13956 (with optional v1 suffix)
       - arxiv URLs:          https://arxiv.org/abs/2501.13956 etc.
+      - arxiv prefix:        arxiv:2501.13956 (any case, optional space after the colon)
       - DOIs:                10.1234/xyz
       - DOI URLs:            https://doi.org/10.1234/xyz
+      - DOI prefix:          doi:10.1234/xyz (any case, optional space after the colon)
     """
     s = seed.strip()
-    # OpenAlex Work ID
-    if _OPENALEX_WORK_RE.match(s):
-        return f"{_BASE}/works/{s}"
+    # OpenAlex Work ID, bare or as an openalex.org url
+    m = WORK_ID_RE.match(s)
+    if m:
+        return f"{_BASE}/works/{m.group(1)}"
     # arxiv URL → extract ID
     m = re.search(r"arxiv\.org/(?:abs|html|pdf)/(\d{4}\.\d{4,5})", s)
     if m:
@@ -91,6 +100,15 @@ def normalize_seed(seed: str) -> str:
         # Strip vN suffix
         bare = _ARXIV_ID_RE.match(s).group(1)
         return f"{_BASE}/works/https://arxiv.org/abs/{bare}"
+    # `arxiv:` prefix: the id is searched for anywhere in the string, as `classify` does
+    if _ARXIV_PREFIX_RE.match(s):
+        m = _ARXIV_ID_ANYWHERE_RE.search(s)
+        if m:
+            return f"{_BASE}/works/https://arxiv.org/abs/{m.group(1)}"
+    # `doi:` prefix: what follows (after optional whitespace) must start with 10.
+    m = _DOI_PREFIX_RE.match(s)
+    if m and m.group(1).strip().startswith("10."):
+        return f"{_BASE}/works/https://doi.org/{m.group(1).strip()}"
     # DOI URL → DOI
     m = re.search(r"doi\.org/(.+)$", s, re.IGNORECASE)
     if m:
@@ -108,7 +126,7 @@ def normalize_seed(seed: str) -> str:
 
 
 def fetch_work(seed: str) -> dict:
-    """Fetch a single OpenAlex Work by arxiv ID, DOI, or OpenAlex ID."""
+    """Fetch a single OpenAlex Work by any seed form `normalize_seed` accepts."""
     url = normalize_seed(seed)
     return _get_json(url)
 

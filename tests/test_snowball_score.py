@@ -90,6 +90,9 @@ def test_snowball_forward_does_not_create_empty_key_candidate(monkeypatch):
                                  {"id": "garbage"}, {"id": "https://openalex.org/"}, None, []])
 def test_snowball_seed_without_work_id_is_skipped_with_warning(monkeypatch, capsys, bad):
     monkeypatch.setattr(_openalex, "fetch_work", lambda s: bad)
-    assert snowball.snowball(["seedX"], depth=1) == []
+    skipped = []
+    with pytest.raises(_openalex.OpenAlexError, match="seedX"):    # no seed left: not an empty list
+        snowball.snowball(["seedX"], depth=1, skipped=skipped)
     err = capsys.readouterr().err
     assert "WARN" in err and "seedX" in err and "without an OpenAlex work id" in err
+    assert [k["seed"] for k in skipped] == ["seedX"]

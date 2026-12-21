@@ -32,7 +32,8 @@ def popularity_score(cites: int, conn: int, hop: int) -> float:
 def snowball(seeds: list[str],
              depth: int = 1,
              direction: str = "both",
-             limit_per_hop: int = 50) -> list[dict]:
+             limit_per_hop: int = 50,
+             skipped: list | None = None) -> list[dict]:
     """Run a snowball traversal from one or more seeds.
 
     Returns: list of candidate dicts. Each candidate carries:
@@ -49,6 +50,13 @@ def snowball(seeds: list[str],
            * connection_count^1.5 / hop_distance.
         5. Return all candidates (caller can take top N).
 
+    A seed that cannot be followed (OpenAlex refuses it, or the work comes back without an
+    OpenAlex work id) is skipped with a WARN line on stderr. If `skipped` is a list, each
+    skipped seed is appended to it as {"seed": <as given>, "reason": <one line>}, in seed
+    order. If NO seed can be followed, this raises `_openalex.OpenAlexError` naming every
+    seed and its reason (it never returns an empty list for that). No seeds at all is a
+    ValueError.
+
     direction:
         'backward' — only traverse references (papers the seed cites)
         'forward'  — only traverse citations (papers that cite the seed)
@@ -59,20 +67,30 @@ def snowball(seeds: list[str],
     if direction not in ("forward", "backward", "both"):
         raise ValueError("direction must be 'forward', 'backward', or 'both'")
 
+    if not seeds:
+        raise ValueError("no seeds given")
+
     # Stage 1: resolve seeds.
     seed_works: dict[str, dict] = {}
+    skips: list[dict] = []
     for s in seeds:
         try:
             w = _openalex.fetch_work(s)
         except _openalex.OpenAlexError as e:
             print(f"WARN: cannot resolve seed '{s}': {e}", file=sys.stderr)
+            skips.append({"seed": s, "reason": " ".join(str(e).split())})
             continue
         if not _openalex.has_work_id(w):
             print(f"WARN: seed '{s}' came back without an OpenAlex work id; skipping", file=sys.stderr)
+            skips.append({"seed": s, "reason": "came back without an OpenAlex work id"})
             continue
         seed_works[w["id"]] = w
+    if skipped is not None:
+        skipped.extend(skips)
     if not seed_works:
-        return []
+        raise _openalex.OpenAlexError(
+            "no seed could be followed: "
+            + "; ".join(f"{k['seed']!r}: {k['reason']}" for k in skips))
     seed_ids = set(seed_works.keys())
 
     # Stage 2: BFS.
@@ -273,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "seeds", nargs="+",
-        help="Seed papers: arxiv ID, DOI, or OpenAlex Work ID.",
+        help="Seed papers: arxiv ID or URL, DOI or doi.org URL, or OpenAlex Work ID or "
+             "openalex.org work URL (an arxiv: or doi: prefix is also accepted).",
     )
     parser.add_argument(
         "--depth", type=int, default=1,

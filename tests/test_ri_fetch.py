@@ -191,6 +191,25 @@ def test_non_list_topics_file_refused(tmp_path, api):
     assert rc == 2
 
 
+@pytest.mark.parametrize("blank", ["   ", " ", "\t"])
+def test_a_blank_openalex_query_is_refused_like_a_blank_arxiv_query(tmp_path, api, blank):
+    rc, out, err = fetch(tmp_path, T("A", blank, ""))
+    assert rc == 2 and "topic 'A': the openalex query is empty" in err
+    assert api.oa_calls == [] and api.ax_calls == []
+    assert counts(store.connect(tmp_path / "i.db")) == (0, 0)
+    rc, out, err = fetch(tmp_path, T("A", "", blank))
+    assert rc == 2 and "the arxiv query is empty" in err          # the rule it mirrors
+
+
+@pytest.mark.parametrize("topic", [
+    {"name": "A", "openalex": "", "arxiv": "q"}, {"name": "A", "openalex": None, "arxiv": "q"},
+    {"name": "A", "arxiv": "q"}], ids=["empty", "null", "missing"])
+def test_an_empty_null_or_missing_openalex_query_still_skips_openalex(tmp_path, api, topic):
+    rc, out, err = fetch(tmp_path, topic)
+    assert rc == 0, err
+    assert api.oa_calls == [] and len(api.ax_calls) == 1
+
+
 def test_identity_conflict_is_reported_and_the_run_continues(tmp_path, api):
     # two works already in the index; one fetched record names both -> conflict, skipped
     conn = store.connect(tmp_path / "i.db")
