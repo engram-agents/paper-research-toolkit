@@ -64,6 +64,20 @@ def _get_json(url: str, params: Optional[dict] = None, timeout: int = 30) -> dic
 # ── ID resolution ─────────────────────────────────────────────────────────
 
 
+_DOI_UNSAFE = re.compile(r"[#?%\s]")
+
+
+def _quote_doi(doi: str) -> str:
+    """Percent-encode the characters of a DOI that would change the request.
+
+    `#` (a fragment, never sent), `?` (a query), `%` (an escape) and whitespace each make the
+    URL name another identifier than the DOI. Every other character, `/` included, is kept: a
+    live check (a real DOI with parentheses, `:`, `<`, `>` and `;`) resolved to one work id
+    unencoded and fully encoded alike, so an ordinary DOI's URL stays as it was.
+    """
+    return _DOI_UNSAFE.sub(lambda m: urllib.parse.quote(m.group(), safe=""), doi)
+
+
 def normalize_seed(seed: str) -> str:
     """Convert a user-supplied seed into an OpenAlex /works/{id} URL.
 
@@ -79,7 +93,8 @@ def normalize_seed(seed: str) -> str:
       - DOIs:                10.1234/xyz
       - DOI URLs:            https://doi.org/10.1234/xyz (also dx.doi.org, http)
       - DOI prefix:          doi:10.1234/xyz (any case, optional space after the colon)
-    A DOI is lowercased, as the index stores it. A seed with no doi, arxiv or openalex id
+    A DOI is lowercased, as the index stores it, and any `#`, `?`, `%` or whitespace in it is
+    percent-encoded in the URL (`_quote_doi`). A seed with no doi, arxiv or openalex id
     (empty, free text, a url that names none) raises OpenAlexError.
     """
     for scheme, value in aliases.classify(seed):
@@ -88,7 +103,7 @@ def normalize_seed(seed: str) -> str:
         if scheme == "arxiv":
             return f"{_BASE}/works/https://arxiv.org/abs/{value}"
         if scheme == "doi":
-            return f"{_BASE}/works/https://doi.org/{value}"
+            return f"{_BASE}/works/https://doi.org/{_quote_doi(value)}"
     raise OpenAlexError(
         f"Cannot resolve seed '{seed}' to OpenAlex. "
         "Provide an arxiv ID, DOI, or OpenAlex Work ID."

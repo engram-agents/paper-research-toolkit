@@ -1,6 +1,7 @@
 """One rule for "is this a work": it carries an id that names an OpenAlex work."""
 
 import inspect
+import urllib.parse
 
 import pytest
 
@@ -144,10 +145,19 @@ def _generated_alias_forms():
 _STRONG = ("doi", "arxiv", "openalex")
 
 
+def _expected_doi_text(doi):
+    """The DOI as it must appear in the request URL, written out here and not taken from the
+    code under test: `#`, `?` and `%` are escaped by hand, each whitespace character as its
+    UTF-8 percent bytes, and every other character is kept."""
+    fixed = {"#": "%23", "?": "%3F", "%": "%25"}
+    return "".join(fixed.get(ch) or (urllib.parse.quote(ch, safe="") if ch.isspace() else ch)
+                   for ch in doi)
+
+
 def _work_url_of(alias):
     scheme, value = alias
     return {"openalex": value, "arxiv": f"https://arxiv.org/abs/{value}",
-            "doi": f"https://doi.org/{value}"}[scheme]
+            "doi": f"https://doi.org/{_expected_doi_text(value)}"}[scheme]
 
 
 def test_generated_forms_cover_every_scheme_and_prefix():

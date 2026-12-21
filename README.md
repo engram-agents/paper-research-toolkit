@@ -59,6 +59,8 @@ Seed forms accepted:
 - OpenAlex Work ID: `W2741809807`
 - OpenAlex work URL: `https://openalex.org/W2741809807` (`http://` too; the host must be exactly `openalex.org`)
 
+Any string the alias grammar reads as a DOI (`10.` followed by a registrant, a `/` and a suffix) is tried as one, whatever the suffix holds; `#`, `?`, `%` and whitespace in it are percent-encoded in the request. A DOI OpenAlex does not know costs one lookup and is then reported as skipped (the `WARN:` line below).
+
 A DOI link must begin with `https://` or `http://` and then the host `doi.org` or `dx.doi.org`, the same rule the research index applies (the seed reader and the research index both read ids through the one alias grammar in `bibtoolkit/aliases.py`). A link without the scheme (`doi.org/10.1234/xyz`, `dx.doi.org/10.1234/xyz`) or on another host (`www.doi.org`, with or without a scheme) is refused as a seed; give the bare DOI instead.
 
 A seed that cannot be followed (OpenAlex refuses it, or the work it returns has no OpenAlex work id) is skipped with a `WARN:` line on stderr. If no seed can be followed, `bib-snowball` prints `ERROR:` with every seed and its reason and exits 2. If only some seeds are skipped, it warns and exits 0.
