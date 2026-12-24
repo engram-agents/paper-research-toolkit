@@ -291,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "seeds", nargs="+",
-        help="Seed papers: arxiv ID or URL, DOI or doi.org URL, or OpenAlex Work ID or "
+        help="Seed papers: arxiv ID or URL, DOI or DOI link (doi.org, dx.doi.org or "
+             "www.doi.org, with or without http(s)://), or OpenAlex Work ID or "
              "openalex.org work URL (an arxiv: or doi: prefix is also accepted).",
     )
     parser.add_argument(

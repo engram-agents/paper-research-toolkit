@@ -93,7 +93,8 @@ def normalize_seed(seed: str) -> str:
       - arxiv URLs:          https://arxiv.org/abs/2501.13956 etc. (any case)
       - arxiv prefix:        arxiv:2501.13956 (any case, optional space after the colon)
       - DOIs:                10.1234/xyz
-      - DOI URLs:            https://doi.org/10.1234/xyz (also dx.doi.org, http)
+      - DOI links:           https://doi.org/10.1234/xyz (also dx.doi.org and www.doi.org;
+                             http, https or no scheme)
       - DOI prefix:          doi:10.1234/xyz (any case, optional space after the colon)
     A DOI is lowercased, as the index stores it, and any `#`, `?` or whitespace in it is
     percent-encoded in the URL (`_quote_doi`). A seed with no doi, arxiv or openalex id
