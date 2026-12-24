@@ -67,8 +67,12 @@ def normalize(scheme: str, value: str) -> str:
         m = WORK_ID_RE.search(v)
         return m.group(1) if m else ""
     if scheme == "url":
+        try:
+            path = urlsplit(v).path
+        except ValueError:    # not readable as a url, e.g. an unclosed "[": not valid
+            return ""
         # a bare site root names a site, not a paper: no alias
-        if not urlsplit(v).path.strip("/"):
+        if not path.strip("/"):
             return ""
         return v.rstrip("/")
     raise ValueError(f"unknown alias scheme: {scheme!r}")

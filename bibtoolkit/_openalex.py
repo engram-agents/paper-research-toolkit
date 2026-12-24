@@ -176,10 +176,8 @@ def work_summary(work: dict) -> dict:
     landing = _str(loc.get("landing_page_url"))
     arxiv_id = ""
     if _str(source.get("display_name")).lower() == "arxiv":
-        try:    # the landing page is any url: the link rule decides whether it is arXiv's
-            arxiv_id = dict(aliases.classify(landing)).get("arxiv", "")
-        except ValueError:    # `urlsplit` refuses a malformed url, e.g. an unclosed "["
-            pass
+        # the landing page is any url: the link rule decides whether it is arXiv's
+        arxiv_id = dict(aliases.classify(landing)).get("arxiv", "")
     if not arxiv_id:
         # `ids.arxiv` is declared to be an arXiv id, so it is read leniently
         arxiv_id = aliases.normalize("arxiv", _str(ids.get("arxiv")))
