@@ -21,8 +21,16 @@ SCHEMES = ("doi", "arxiv", "openalex", "url")
 _DOI_PREFIX = re.compile(r"^(?:(?:https?://)?(?:dx\.|www\.)?doi\.org/|doi:\s*)",
                          re.IGNORECASE | re.ASCII)
 _ARXIV_ID = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)", re.ASCII)
-_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
-                        re.IGNORECASE | re.ASCII)
+# An arXiv link, anchored at the start: an optional `http(s)://`, one of the listed arXiv hosts
+# exactly, `/abs/`, `/pdf/` or `/html/`, then the id. One named exception: an archived copy of the
+# paper's page counts as the paper, so the whole may follow one web archive prefix,
+# `http(s)://web.archive.org/web/<one path segment>/` (its scheme is required).
+_ARXIV_URL = re.compile(
+    r"^(?:https?://web\.archive\.org/web/[^/?#]+/)?"
+    r"(?:https?://)?"
+    r"(?:(?:www\.|export\.|browse\.)?arxiv\.org|ar5iv\.labs\.arxiv\.org)"
+    r"/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
+    re.IGNORECASE | re.ASCII)
 _ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$",
                         re.IGNORECASE | re.ASCII)
 

@@ -7,7 +7,6 @@ abstract, primary category, published date, updated date, comment field
 (often contains journal-ref hints).
 """
 
-import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -16,7 +15,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import _config
+from . import _config, aliases
 
 _BASE = "https://export.arxiv.org/api/query"
 
@@ -25,8 +24,6 @@ _NS = {
     "arxiv": "http://arxiv.org/schemas/atom",
 }
 
-
-_ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
 
 # arXiv asks for one request every 3 seconds.
 _MIN_INTERVAL_SEC = 3.0
@@ -42,9 +39,12 @@ def _throttle() -> None:
 
 
 def normalize_arxiv_id(raw: str) -> Optional[str]:
-    """Extract a bare arxiv ID from any of: ID, URL, vN-suffixed form."""
-    m = _ARXIV_ID_RE.search(raw)
-    return m.group(1) if m else None
+    """Extract a bare arxiv ID from any of: ID, URL, vN-suffixed form. None on a miss.
+
+    For a value already known to be an arXiv id (`aliases.normalize("arxiv", ...)`): it does not
+    check what surrounds the id. To ask whether a string names an arXiv paper, use
+    `aliases.classify`."""
+    return aliases.normalize("arxiv", raw) or None
 
 
 def _root(body: str):
