@@ -1,6 +1,7 @@
 """Metadata resolution through the bibtoolkit clients (one copy of each client)."""
 
 from bibtoolkit import _arxiv, _openalex
+from bibtoolkit.aliases import ACCEPTED_FORMS
 
 from . import identity
 
@@ -56,4 +57,4 @@ def resolve(raw: str) -> dict:
         if not _openalex.has_work_id(work):
             raise ResolveError(f"OpenAlex returned a work without an OpenAlex work id for {raw!r}")
         return record_from_openalex(work)
-    raise ResolveError(f"cannot resolve {raw!r}: give an arXiv id, DOI or OpenAlex id")
+    raise ResolveError(f"cannot resolve {raw!r}. {ACCEPTED_FORMS}")

@@ -17,12 +17,25 @@ from urllib.parse import urlsplit
 
 SCHEMES = ("doi", "arxiv", "openalex", "url")
 
+# What a refusal shows a user who gave a string that names no paper.
+ACCEPTED_FORMS = ("Give an arXiv id as 2501.13956 or arxiv:2501.13956, an arXiv link "
+                  "(https://arxiv.org/abs/2501.13956), a DOI (10.1234/xyz) or DOI link "
+                  "(https://doi.org/10.1234/xyz), or an OpenAlex id as W123.")
+
 # A DOI link (scheme optional; the host exactly doi.org, dx.doi.org or www.doi.org) or `doi:`.
 _DOI_PREFIX = re.compile(r"^(?:(?:https?://)?(?:dx\.|www\.)?doi\.org/|doi:\s*)",
                          re.IGNORECASE | re.ASCII)
 _ARXIV_ID = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)", re.ASCII)
-_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
-                        re.IGNORECASE | re.ASCII)
+# An arXiv link, anchored at the start: an optional `http(s)://`, one of the listed arXiv hosts
+# exactly, `/abs/`, `/pdf/` or `/html/`, then the id. One named exception: an archived copy of the
+# paper's page counts as the paper, so the whole may follow one web archive prefix,
+# `http(s)://web.archive.org/web/<one path segment>/` (its scheme is required).
+_ARXIV_URL = re.compile(
+    r"^(?:https?://web\.archive\.org/web/[^/?#]+/)?"
+    r"(?:https?://)?"
+    r"(?:(?:www\.|export\.|browse\.)?arxiv\.org|ar5iv\.labs\.arxiv\.org)"
+    r"/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
+    re.IGNORECASE | re.ASCII)
 _ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$",
                         re.IGNORECASE | re.ASCII)
 
@@ -44,6 +57,13 @@ def _strip_doi_prefix(text: str) -> str:
     return rest if m.group().lower().startswith("doi:") else rest.rstrip("/")
 
 
+def arxiv_link_id(text: str) -> str:
+    """The arXiv id when `text` is an arXiv link (`_ARXIV_URL`), else "". A bare id, an
+    `arxiv:` prefix and an arXiv DOI are not links."""
+    m = _ARXIV_URL.match(text)
+    return m.group(1) if m else ""
+
+
 def normalize(scheme: str, value: str) -> str:
     """Return the canonical form of one alias value, or '' if it is not valid."""
     v = (value or "").strip()
@@ -59,8 +79,12 @@ def normalize(scheme: str, value: str) -> str:
         m = WORK_ID_RE.search(v)
         return m.group(1) if m else ""
     if scheme == "url":
+        try:
+            path = urlsplit(v).path
+        except ValueError:    # not readable as a url, e.g. an unclosed "[": not valid
+            return ""
         # a bare site root names a site, not a paper: no alias
-        if not urlsplit(v).path.strip("/"):
+        if not path.strip("/"):
             return ""
         return v.rstrip("/")
     raise ValueError(f"unknown alias scheme: {scheme!r}")

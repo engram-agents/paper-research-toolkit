@@ -109,7 +109,7 @@ def normalize_seed(seed: str) -> str:
             return f"{_BASE}/works/https://doi.org/{_quote_doi(value)}"
     raise OpenAlexError(
         f"Cannot resolve seed '{seed}' to OpenAlex. "
-        "Provide an arxiv ID, DOI, or OpenAlex Work ID."
+        f"{aliases.ACCEPTED_FORMS}"
     )
 
 
@@ -176,15 +176,11 @@ def work_summary(work: dict) -> dict:
     landing = _str(loc.get("landing_page_url"))
     arxiv_id = ""
     if _str(source.get("display_name")).lower() == "arxiv":
-        # Try to extract arxiv ID from the source URL
-        m = re.search(r"arxiv\.org/abs/(\d{4}\.\d{4,5})", landing)
-        if m:
-            arxiv_id = m.group(1)
+        # the landing page is any url: the link rule decides whether it is arXiv's
+        arxiv_id = dict(aliases.classify(landing)).get("arxiv", "")
     if not arxiv_id:
-        # Sometimes the ID lives in ids.arxiv
-        m = re.search(r"(\d{4}\.\d{4,5})", _str(ids.get("arxiv")))
-        if m:
-            arxiv_id = m.group(1)
+        # `ids.arxiv` is declared to be an arXiv id, so it is read leniently
+        arxiv_id = aliases.normalize("arxiv", _str(ids.get("arxiv")))
     work_url = _str(work.get("id"))
     year = work.get("publication_year")
     count = work.get("cited_by_count")

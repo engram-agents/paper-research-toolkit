@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from . import _arxiv, _bibtex, _openalex
+from . import _arxiv, _bibtex, _openalex, aliases
 
 
 _NONALNUM = re.compile(r"[^a-zA-Z0-9_-]")
@@ -123,7 +123,8 @@ def add_paper(seed: str,
                        without an OpenAlex work id), or no bibkey could be derived;
                        details in 'error' field
     """
-    arxiv_id = _arxiv.normalize_arxiv_id(seed) if not seed.startswith("W") else None
+    # the grammar `ri` and the traversal use: arXiv is asked only when the seed names an arXiv id
+    arxiv_id = dict(aliases.classify(seed)).get("arxiv")
 
     if arxiv_id:
         try:
@@ -136,7 +137,7 @@ def add_paper(seed: str,
         entry = build_entry_from_arxiv(meta, bibkey, evidence_id)
         url = entry.fields.get("url", "")
     else:
-        # Fall back to OpenAlex for DOI / OpenAlex IDs / arxiv URLs not caught above
+        # everything else: OpenAlex, which refuses a seed that names nothing
         try:
             work = _openalex.fetch_work(seed)
         except _openalex.OpenAlexError as e:
@@ -182,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="bib-add",
         description="Fetch paper metadata and append to a BibTeX file.",
     )
-    parser.add_argument("seed", help="arxiv ID, DOI, or OpenAlex Work ID.")
+    parser.add_argument("seed", help=f"The paper to add. {aliases.ACCEPTED_FORMS}")
     parser.add_argument("--bib", type=Path, default=Path("citations.bib"),
                         help="BibTeX file to append to (default: ./citations.bib)")
     parser.add_argument("--bibkey", default=None,
