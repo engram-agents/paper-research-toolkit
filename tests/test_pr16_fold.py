@@ -54,6 +54,12 @@ def test_a_wrapped_arxiv_link_and_an_eprint_are_one_work(tmp_path, value):
     assert ("arxiv", AID) in _aliases(db)
 
 
+def test_the_eprint_wins_over_a_wrapped_link_to_another_paper(tmp_path):
+    db = _import(tmp_path, _entry("a", url=r"\url{%s}" % ABS,
+                                  eprint="1706.03762", archiveprefix="arXiv"))
+    assert {a for a in _aliases(db) if a[0] == "arxiv"} == {("arxiv", "1706.03762")}
+
+
 @pytest.mark.parametrize("link", [
     f"arxiv.org/pdf/{AID}v2", f"http://export.arxiv.org/abs/{AID}",
     f"https://web.archive.org/web/2026/{ABS}",
