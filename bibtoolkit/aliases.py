@@ -6,6 +6,9 @@ user-supplied id string), `normalize` and `expand` (one alias value). `research_
 applies the aliases to the index and re-exports these names; `bibtoolkit._openalex.normalize_seed`
 is built on `classify`, so the index and the traversal read a seed with one grammar.
 
+Every pattern here is `re.ASCII`: without it `re.IGNORECASE` matches a few non-ASCII characters
+as `i`, `s` and `k`, and the digit class matches non-ASCII digits.
+
 This module imports nothing from `bibtoolkit` or `research_index`, so both can import it.
 """
 
@@ -15,18 +18,20 @@ from urllib.parse import urlsplit
 SCHEMES = ("doi", "arxiv", "openalex", "url")
 
 # A DOI link (scheme optional; the host exactly doi.org, dx.doi.org or www.doi.org) or `doi:`.
-_DOI_PREFIX = re.compile(r"^(?:(?:https?://)?(?:dx\.|www\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
-_ARXIV_ID = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)")
+_DOI_PREFIX = re.compile(r"^(?:(?:https?://)?(?:dx\.|www\.)?doi\.org/|doi:\s*)",
+                         re.IGNORECASE | re.ASCII)
+_ARXIV_ID = re.compile(r"(?<![\d.])(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.]*\d)", re.ASCII)
 _ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})(?:v\d+)?(?!\d)",
-                        re.IGNORECASE)
-_ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$", re.IGNORECASE)
+                        re.IGNORECASE | re.ASCII)
+_ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$",
+                        re.IGNORECASE | re.ASCII)
 
 
 # An OpenAlex work id, anchored at the start of the string: `W` and digits (`W123`), optionally
 # preceded by exactly `https://openalex.org/` or `http://openalex.org/`, then optional
 # trailing whitespace. Any other prefix or host is refused. `aliases` uses this same object for the
 # `openalex` alias, and `bibtoolkit._openalex` re-exports it.
-WORK_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)\s*$")
+WORK_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)\s*$", re.ASCII)
 
 
 def _strip_doi_prefix(text: str) -> str:
@@ -81,12 +86,12 @@ def classify(raw: str) -> list[tuple[str, str]]:
         return []
     if WORK_ID_RE.search(s):
         return expand("openalex", s)
-    if _ARXIV_URL.search(s) or re.match(r"^arxiv:", s, re.IGNORECASE) or \
-            re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", s):
+    if _ARXIV_URL.search(s) or re.match(r"^arxiv:", s, re.IGNORECASE | re.ASCII) or \
+            re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", s, re.ASCII):
         return expand("arxiv", s)
     d = _strip_doi_prefix(s).strip()
     if d.startswith("10."):
         return expand("doi", d)
-    if re.match(r"^https?://", s, re.IGNORECASE):
+    if re.match(r"^https?://", s, re.IGNORECASE | re.ASCII):
         return expand("url", s)
     return []
