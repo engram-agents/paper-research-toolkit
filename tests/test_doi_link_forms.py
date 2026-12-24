@@ -3,12 +3,14 @@ as DOIs may hold: a work under the link as a `url` alias only."""
 
 import itertools
 import json
+import re
+import sys
 
 import pytest
 
 from bibtoolkit import _bibtex, _openalex
 from research_index import bibio, cli, store
-from research_index.identity import classify, normalize
+from research_index.identity import classify, expand, normalize
 
 pytestmark = pytest.mark.usefixtures("ri_env")
 
@@ -62,6 +64,81 @@ def test_lookalike_link_is_no_strong_alias(form):
 ])
 def test_a_doi_suffix_that_names_the_host_is_kept_whole(form):
     assert classify(form) == [("doi", "10.1234/a/doi.org/b")]
+
+
+# ---- ascii only ----------------------------------------------------------------------
+
+# Every non-ASCII character that Unicode case-insensitive matching treats as an ASCII letter.
+_A_TO_Z = re.compile("[a-z]", re.IGNORECASE)
+LOOKALIKES: dict[str, list[str]] = {}
+for _c in map(chr, range(128, sys.maxunicode + 1)):
+    if _A_TO_Z.fullmatch(_c):
+        _letter = next(a for a in "abcdefghijklmnopqrstuvwxyz"
+                       if re.fullmatch(a, _c, re.IGNORECASE))
+        LOOKALIKES.setdefault(_letter, []).append(_c)
+
+
+def _swapped(form, start, end):
+    """`form` with one letter in [start, end) replaced by one of its lookalikes, every way."""
+    return [form[:i] + c + form[i + 1:] for i in range(start, end)
+            for c in LOOKALIKES.get(form[i].lower(), [])]
+
+
+# form -> what it reads as; the second entry is the span that holds its prefix or host
+ASCII_FORMS = {
+    "https://www.doi.org/10.1234/x": ("https://www.doi.org/", [("doi", "10.1234/x")]),
+    "dx.doi.org/10.1234/x": ("dx.doi.org/", [("doi", "10.1234/x")]),
+    "doi:10.1234/x": ("doi:", [("doi", "10.1234/x")]),
+    "https://arxiv.org/abs/2501.00003": ("arxiv.org", [("arxiv", "2501.00003")]),
+    "arxiv:2501.00003": ("arxiv:", [("arxiv", "2501.00003")]),
+}
+LOOKALIKE_FORMS = [swap for form, (part, _) in ASCII_FORMS.items()
+                   for swap in _swapped(form, form.index(part), form.index(part) + len(part))]
+
+ARABIC_ONE = "\u0661"      # a digit to `\d`, unless the pattern is ASCII
+
+
+def _with_arabic_digit(form):
+    """`form` with one of its digits replaced by ARABIC_ONE, every way."""
+    return [form[:i] + ARABIC_ONE + form[i + 1:] for i, ch in enumerate(form) if ch.isdigit()]
+
+
+BARE_DIGIT_FORMS = _with_arabic_digit("2501.00003")
+DIGIT_FORMS = BARE_DIGIT_FORMS + [
+    swapped for form in ("arxiv:2501.00003", "https://arxiv.org/abs/2501.00003", "W123",
+                         "10.48550/arXiv.2501.00003")
+    for swapped in _with_arabic_digit(form)]
+
+
+def test_the_lookalike_characters_were_found():
+    assert LOOKALIKES and LOOKALIKE_FORMS and DIGIT_FORMS
+
+
+@pytest.mark.parametrize("form", LOOKALIKE_FORMS, ids=ascii)
+def test_a_lookalike_letter_in_a_prefix_or_host_gives_no_doi_or_arxiv_id(form):
+    assert [a for a in classify(form) if a[0] in ("doi", "arxiv")] == []
+
+
+# A replaced last digit leaves a shorter id in some forms, as any trailing non-digit does.
+@pytest.mark.parametrize("form", DIGIT_FORMS, ids=ascii)
+def test_no_arxiv_or_openalex_alias_holds_a_non_ascii_digit(form):
+    aliases = classify(form) + expand("arxiv", form) + expand("openalex", form)
+    assert [v for s, v in aliases if s in ("arxiv", "openalex") and not v.isascii()] == []
+
+
+@pytest.mark.parametrize("form", BARE_DIGIT_FORMS, ids=ascii)
+def test_a_bare_id_with_a_non_ascii_digit_is_not_classified(form):
+    assert classify(form) == []
+
+
+@pytest.mark.parametrize("form", _swapped("https://example.org/p", 0, len("https")), ids=ascii)
+def test_a_lookalike_letter_in_the_scheme_is_no_url(form):
+    assert classify(form) == []
+
+
+@pytest.mark.parametrize("form", ASCII_FORMS, ids=ascii)
+def test_the_ascii_spellings_read_as_before_in_either_case(form):
+    assert classify(form.lower()) == classify(form.upper()) == ASCII_FORMS[form][1]
 
 
 # ---- a trailing slash ----------------------------------------------------------------
