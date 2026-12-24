@@ -176,15 +176,13 @@ def work_summary(work: dict) -> dict:
     landing = _str(loc.get("landing_page_url"))
     arxiv_id = ""
     if _str(source.get("display_name")).lower() == "arxiv":
-        # Try to extract arxiv ID from the source URL
-        m = re.search(r"arxiv\.org/abs/(\d{4}\.\d{4,5})", landing)
-        if m:
-            arxiv_id = m.group(1)
+        try:    # the landing page is any url: the link rule decides whether it is arXiv's
+            arxiv_id = dict(aliases.classify(landing)).get("arxiv", "")
+        except ValueError:    # `urlsplit` refuses a malformed url, e.g. an unclosed "["
+            pass
     if not arxiv_id:
-        # Sometimes the ID lives in ids.arxiv
-        m = re.search(r"(\d{4}\.\d{4,5})", _str(ids.get("arxiv")))
-        if m:
-            arxiv_id = m.group(1)
+        # `ids.arxiv` is declared to be an arXiv id, so it is read leniently
+        arxiv_id = aliases.normalize("arxiv", _str(ids.get("arxiv")))
     work_url = _str(work.get("id"))
     year = work.get("publication_year")
     count = work.get("cited_by_count")
