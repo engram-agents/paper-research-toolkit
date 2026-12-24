@@ -329,6 +329,25 @@ def test_reimport_refusal_from_a_doi_field_is_invisible_to_alias_check(tmp_path)
     assert _tables(conn) == before
 
 
+@pytest.mark.parametrize("field", ["url", "doi"])
+def test_reimport_of_a_slashed_link_moves_the_bibkey_to_a_new_work(tmp_path, field):
+    conn = _conn(tmp_path)
+    fields = {"title": "A", field: "https://doi.org/10.7777/abc/"}
+    aliases = [("doi", "10.7777/abc/")]
+    if field == "url":          # the old code also kept the link, without the slash
+        aliases.append(("url", "https://doi.org/10.7777/abc"))
+    old = _cited_work(conn, "a", fields, *aliases)
+    store.add_event(conn, old, "read", {"depth": "full"}, "t", "r")
+    conn.commit()
+    res = _import(conn, _bib_of(a=fields))
+    new = bibio.current_citations(conn, "p")["a"][0]
+    assert new != old
+    assert conn.execute("SELECT work_id FROM aliases WHERE scheme='doi' AND value=?",
+                        ("10.7777/abc",)).fetchall() == [(new,)]
+    assert any(f"'a' moved from work {old} to work {new}" in w for w in res["warnings"])
+    assert [w for w, in conn.execute("SELECT work_id FROM events WHERE kind='read'")] == [old]
+
+
 # ---- what an upsert does to such a work ----------------------------------------------
 
 def _record_of_link_entry():
