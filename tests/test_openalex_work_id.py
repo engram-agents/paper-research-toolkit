@@ -132,7 +132,9 @@ def _generated_alias_forms():
         doi = f"10.{reg}/{suf}"
         forms.append(("doi", doi))                                              # bare 10. branch
         for host in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/",
-                     "http://dx.doi.org/", "HTTPS://DOI.ORG/"):
+                     "http://dx.doi.org/", "HTTPS://DOI.ORG/",
+                     "https://www.doi.org/", "http://www.doi.org/", "HTTPS://WWW.DOI.ORG/",
+                     "doi.org/", "dx.doi.org/", "www.doi.org/", "WWW.DOI.ORG/"):
             forms.append(("doi", host + doi))                                   # _DOI_PREFIX url
         for pre in ("doi:", "DOI:", "Doi:", "doi: ", "doi:   "):
             forms.append(("doi", pre + doi))                                    # _DOI_PREFIX doi:
@@ -216,7 +218,7 @@ def test_forms_the_old_normalize_seed_read_still_map_to_the_same_work(seed, work
     "https://evil.com/doi.org/10.1/x", "https://evil.com/doi.org/10.1234/x",
     "https://notdoi.org/10.1234/xyz", "https://doi.org.evil.com/10.1234/xyz",
     "https://evil.com/?u=https://doi.org/10.1234/xyz",
-    "doi.org/10.1234/xyz", "https://doi.org/not-a-doi", "https://doi.org/",
+    "https://doi.org/not-a-doi", "https://doi.org/",
 ])
 def test_lookalike_doi_hosts_are_refused(seed):
     # the b9a1344 patterns searched for `doi.org/...` anywhere in the string
@@ -228,10 +230,7 @@ def test_lookalike_doi_hosts_are_refused(seed):
     "doi.org/10.1234/xyz", "dx.doi.org/10.1234/xyz",
     "www.doi.org/10.1234/xyz", "https://www.doi.org/10.1234/xyz",
 ])
-def test_doi_links_without_scheme_or_on_www_are_refused_as_classify_refuses_them(seed):
-    # These look like paper links, but `aliases._DOI_PREFIX` only reads `http(s)://` followed by
-    # `doi.org` or `dx.doi.org`. The seed reader refuses them because the index grammar does:
-    # the two layers agree, and widening one without the other is a separate change.
-    assert [a for a in classify(seed) if a[0] in _STRONG] == []
-    with pytest.raises(_openalex.OpenAlexError):
-        _openalex.normalize_seed(seed)
+def test_doi_links_without_scheme_or_on_www_are_read_as_classify_reads_them(seed):
+    # The seed reader takes these because the index grammar does: the two layers agree.
+    assert classify(seed) == [("doi", "10.1234/xyz")]
+    assert _openalex.normalize_seed(seed).endswith("/works/https://doi.org/10.1234/xyz")
