@@ -139,33 +139,36 @@ def find_work(conn, raw) -> int | None:
 
 
 def alias_check(conn) -> dict:
-    """Url aliases that read as a DOI which the work holding them does not hold. Read-only.
+    """Url aliases that read as a DOI whose ids conflict with, or are missing from, the work
+    holding them. Read-only.
 
     Returns {"url_aliases": how many were read, "items": [...]}, the items ordered by work_id
-    then url, each {"work_id", "url", "doi", "status", "other_work_id"}. `status` is
-    "other-work" (the work `other_work_id` holds the doi), "second-doi" (no work holds it and
-    this one has a different doi) or "new-doi" (no work holds it and this one has no doi);
-    `other_work_id` is None for the last two.
+    then url, each {"work_id", "url", "doi", "status", "other_work_ids"}. Every id the url
+    implies is looked up (an arXiv DOI also implies an arXiv id). `status` is "other-work"
+    (the works `other_work_ids`, sorted, hold one of those ids), else "second-doi" or
+    "new-doi" when this work does not hold the doi and has a different one, or none;
+    `other_work_ids` is empty for the last two.
     """
     rows = conn.execute("SELECT work_id, value FROM aliases WHERE scheme='url' "
                         "ORDER BY work_id, value").fetchall()
     items = []
     for work_id, url in rows:
-        doi = dict(identity.classify(url)).get("doi")
+        implied = identity.classify(url)
+        doi = dict(implied).get("doi")
         if doi is None:
             continue
-        owner = _owner(conn, "doi", doi)
-        if owner == work_id:
-            continue
-        if owner is not None:
+        others = sorted({_owner(conn, s, v) for s, v in implied} - {None, work_id})
+        if others:
             status = "other-work"
+        elif _owner(conn, "doi", doi) == work_id:
+            continue
         elif conn.execute("SELECT 1 FROM aliases WHERE work_id=? AND scheme='doi' LIMIT 1",
                           (work_id,)).fetchone():
             status = "second-doi"
         else:
             status = "new-doi"
         items.append({"work_id": work_id, "url": url, "doi": doi, "status": status,
-                      "other_work_id": owner})
+                      "other_work_ids": others})
     return {"url_aliases": len(rows), "items": items}
 
 

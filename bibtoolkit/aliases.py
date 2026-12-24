@@ -29,13 +29,23 @@ _ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?$", re.IGNO
 WORK_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)\s*$")
 
 
+def _strip_doi_prefix(text: str) -> str:
+    """`text` without its DOI prefix. What followed a link also loses its trailing slashes
+    (they belong to the url); a bare DOI and a `doi:` one are kept as written."""
+    m = _DOI_PREFIX.match(text)
+    if not m:
+        return text
+    rest = text[m.end():]
+    return rest if m.group().lower().startswith("doi:") else rest.rstrip("/")
+
+
 def normalize(scheme: str, value: str) -> str:
     """Return the canonical form of one alias value, or '' if it is not valid."""
     v = (value or "").strip()
     if not v:
         return ""
     if scheme == "doi":
-        d = _DOI_PREFIX.sub("", v).strip().lower()
+        d = _strip_doi_prefix(v).strip().lower()
         return d if d.startswith("10.") and "/" in d else ""
     if scheme == "arxiv":
         m = _ARXIV_URL.search(v) or _ARXIV_ID.search(v)
@@ -74,7 +84,7 @@ def classify(raw: str) -> list[tuple[str, str]]:
     if _ARXIV_URL.search(s) or re.match(r"^arxiv:", s, re.IGNORECASE) or \
             re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", s):
         return expand("arxiv", s)
-    d = _DOI_PREFIX.sub("", s).strip()
+    d = _strip_doi_prefix(s).strip()
     if d.startswith("10."):
         return expand("doi", d)
     if re.match(r"^https?://", s, re.IGNORECASE):
