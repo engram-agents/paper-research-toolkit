@@ -5,6 +5,7 @@ import re
 
 from bibtoolkit import _bibtex
 from bibtoolkit.add import suggest_bibkey
+from bibtoolkit.aliases import arxiv_link_id
 
 from . import identity, store
 
@@ -27,13 +28,19 @@ def _plain(text: str) -> str:
     return _UNESCAPE.sub(r"\1", _strip_braces(text))
 
 
+# BibTeX's `\url{X}` as the whole of a url value. X holds no brace.
+_URL_COMMAND = re.compile(r"\\url\{([^{}]*)\}")
+
+
 def record_from_entry(entry: _bibtex.BibEntry) -> dict:
     """Derive a work record (with aliases) from a parsed bib entry's fields.
 
     `title`, `authors` and `venue` are plain text: braces are stripped, then exactly
     `\\&`, `\\%`, `\\_`, `\\#` and `\\$` become the bare character. Any other backslash
     sequence (accents such as `\\"o`, commands) is left as written. `url`, `doi` and
-    `eprint` are already verbatim and are not touched.
+    `eprint` are already verbatim and are not touched. A url that is wholly `\\url{X}`, X an
+    arXiv link, also gives that arXiv id; nothing else inside the command is read. The stored
+    url stays as written.
     """
     f = entry.fields
     rec: dict = {}
@@ -44,6 +51,10 @@ def record_from_entry(entry: _bibtex.BibEntry) -> dict:
     if f.get("url"):
         for scheme, value in identity.classify(f["url"]):
             rec.setdefault(scheme, value)
+        command = _URL_COMMAND.fullmatch(f["url"].strip())
+        aid = arxiv_link_id(command.group(1).strip()) if command else ""
+        if aid:
+            rec.setdefault("arxiv", aid)
     authors = [a.strip() for a in _plain(f.get("author", "")).split(" and ") if a.strip()]
     rec.update(
         title=_plain(f.get("title", "")), authors=authors, year=f.get("year", ""),

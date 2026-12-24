@@ -109,7 +109,7 @@ def normalize_seed(seed: str) -> str:
             return f"{_BASE}/works/https://doi.org/{_quote_doi(value)}"
     raise OpenAlexError(
         f"Cannot resolve seed '{seed}' to OpenAlex. "
-        "Provide an arxiv ID, DOI, or OpenAlex Work ID."
+        f"{aliases.ACCEPTED_FORMS}"
     )
 
 

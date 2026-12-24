@@ -74,7 +74,10 @@ def _error_message(root) -> Optional[str]:
         id_el = entry.find("atom:id", _NS)
         if id_el is None:
             continue
-        path = urlsplit((id_el.text or "").strip()).path
+        try:
+            path = urlsplit((id_el.text or "").strip()).path
+        except ValueError:    # not readable as a url, so not the errors url
+            continue
         if path.rstrip("/").endswith("/api/errors"):
             summary_el = entry.find("atom:summary", _NS)
             return ((summary_el.text or "").strip() if summary_el is not None else "") or "no message"

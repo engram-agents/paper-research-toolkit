@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="bib-add",
         description="Fetch paper metadata and append to a BibTeX file.",
     )
-    parser.add_argument("seed", help="arxiv ID, DOI, or OpenAlex Work ID.")
+    parser.add_argument("seed", help=f"The paper to add. {aliases.ACCEPTED_FORMS}")
     parser.add_argument("--bib", type=Path, default=Path("citations.bib"),
                         help="BibTeX file to append to (default: ./citations.bib)")
     parser.add_argument("--bibkey", default=None,

@@ -17,6 +17,11 @@ from urllib.parse import urlsplit
 
 SCHEMES = ("doi", "arxiv", "openalex", "url")
 
+# What a refusal shows a user who gave a string that names no paper.
+ACCEPTED_FORMS = ("Give an arXiv id as 2501.13956 or arxiv:2501.13956, an arXiv link "
+                  "(https://arxiv.org/abs/2501.13956), a DOI (10.1234/xyz) or DOI link "
+                  "(https://doi.org/10.1234/xyz), or an OpenAlex id as W123.")
+
 # A DOI link (scheme optional; the host exactly doi.org, dx.doi.org or www.doi.org) or `doi:`.
 _DOI_PREFIX = re.compile(r"^(?:(?:https?://)?(?:dx\.|www\.)?doi\.org/|doi:\s*)",
                          re.IGNORECASE | re.ASCII)
@@ -50,6 +55,13 @@ def _strip_doi_prefix(text: str) -> str:
         return text
     rest = text[m.end():]
     return rest if m.group().lower().startswith("doi:") else rest.rstrip("/")
+
+
+def arxiv_link_id(text: str) -> str:
+    """The arXiv id when `text` is an arXiv link (`_ARXIV_URL`), else "". A bare id, an
+    `arxiv:` prefix and an arXiv DOI are not links."""
+    m = _ARXIV_URL.match(text)
+    return m.group(1) if m else ""
 
 
 def normalize(scheme: str, value: str) -> str:
