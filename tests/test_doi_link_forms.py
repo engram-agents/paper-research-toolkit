@@ -141,6 +141,17 @@ def test_find_work_still_reads_digits_as_a_work_id_and_misses_words(tmp_path):
     assert store.find_work(conn, "") is None
 
 
+@pytest.mark.parametrize("holds_url", [False, True], ids=["doi-only", "doi-and-url"])
+def test_a_slashed_link_finds_a_slashed_doi_only_through_a_stored_url(tmp_path, holds_url):
+    conn = _conn(tmp_path)
+    link = "https://doi.org/10.7777/abc/"
+    url = [("url", "https://doi.org/10.7777/abc")] if holds_url else []
+    a = _work(conn, "A", ("doi", "10.7777/abc/"), *url)
+    assert store.find_work(conn, link) == (a if holds_url else None)
+    assert store.find_work(conn, "10.7777/abc/") == a
+    assert store.find_work(conn, str(a)) == a
+
+
 # ---- ri alias-check ------------------------------------------------------------------
 
 def _mixed_index(conn):
