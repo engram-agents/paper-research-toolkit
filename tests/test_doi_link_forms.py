@@ -64,6 +64,43 @@ def test_a_doi_suffix_that_names_the_host_is_kept_whole(form):
     assert classify(form) == [("doi", "10.1234/a/doi.org/b")]
 
 
+# ---- a trailing slash ----------------------------------------------------------------
+
+SLASH_LINKS = [f"{scheme}{host}/10.7777/abc{slashes}"
+               for scheme, host, slashes in itertools.product(
+                   ("", "http://", "https://"),
+                   ("doi.org", "dx.doi.org", "www.doi.org"),
+                   ("/", "//"))]
+
+
+@pytest.mark.parametrize("form", SLASH_LINKS)
+def test_a_doi_read_from_a_link_has_no_trailing_slash(form):
+    assert classify(form) == [("doi", "10.7777/abc")]
+    assert normalize("doi", form) == "10.7777/abc"
+    assert _openalex.normalize_seed(form) == _openalex.normalize_seed("10.7777/abc")
+
+
+@pytest.mark.parametrize("form", [
+    "doi.org/10.48550/arXiv.2501.13956/", "https://www.doi.org/10.48550/arXiv.2501.13956//",
+])
+def test_arxiv_doi_link_with_a_trailing_slash_still_gives_the_arxiv_id(form):
+    assert classify(form) == [("doi", "10.48550/arxiv.2501.13956"), ("arxiv", "2501.13956")]
+
+
+@pytest.mark.parametrize("form", ["10.7777/abc/", "doi:10.7777/abc/", "DOI: 10.7777/abc/"])
+def test_a_bare_or_prefixed_doi_keeps_its_slash(form):
+    assert classify(form) == [("doi", "10.7777/abc/")]
+    assert normalize("doi", form) == "10.7777/abc/"
+
+
+@pytest.mark.parametrize("form", ["https://doi.org/10.1234/", "www.doi.org/10.1234//"])
+def test_a_link_with_a_registrant_and_nothing_after_it_is_no_doi(form):
+    assert [a for a in classify(form) if a[0] in STRONG] == []
+    assert normalize("doi", form) == ""
+    with pytest.raises(_openalex.OpenAlexError):
+        _openalex.normalize_seed(form)
+
+
 # ---- looking a work up ---------------------------------------------------------------
 
 def _conn(tmp_path, name="i.db"):
@@ -120,8 +157,8 @@ def _mixed_index(conn):
     conn.execute("INSERT INTO maybe_same VALUES (?,?,?)", (other, holder, "shared url"))
     store.add_event(conn, new, "read", {"depth": "full"}, "t", "r")
     conn.commit()
-    item = lambda w, url, doi, status, o=None: {
-        "work_id": w, "url": url, "doi": doi, "status": status, "other_work_id": o}
+    item = lambda w, url, doi, status, *others: {
+        "work_id": w, "url": url, "doi": doi, "status": status, "other_work_ids": list(others)}
     return {"url_aliases": 7, "items": [
         item(other, "https://www.doi.org/10.1/taken", "10.1/taken", "other-work", holder),
         item(second, "doi.org/10.2/a", "10.2/a", "second-doi"),
@@ -164,7 +201,7 @@ def test_alias_check_text_has_a_line_per_item_and_a_summary(tmp_path, capsys):
     lines = out.splitlines()
     assert [line.split("\t") for line in lines[:-1]] == [
         [str(i["work_id"]), i["url"], i["doi"], i["status"],
-         "-" if i["other_work_id"] is None else str(i["other_work_id"])]
+         ",".join(map(str, i["other_work_ids"])) or "-"]
         for i in expected["items"]]
     assert lines[-1] == "url aliases read: 7; items: 4"
 
@@ -175,6 +212,121 @@ def test_alias_check_with_nothing_to_report_still_says_what_it_read(tmp_path, ca
     assert _run(capsys, tmp_path / "i.db") == (0, "url aliases read: 1; items: 0\n")
     code, out = _run(capsys, tmp_path / "i.db", "--json")
     assert (code, json.loads(out)) == (0, {"url_aliases": 1, "items": []})
+
+
+ARXIV_DOI_LINK = "https://www.doi.org/10.48550/arXiv.2501.00003"
+
+
+def _arxiv_item(work_id, *others):
+    return {"work_id": work_id, "url": ARXIV_DOI_LINK, "doi": "10.48550/arxiv.2501.00003",
+            "status": "other-work", "other_work_ids": list(others)}
+
+
+@pytest.mark.parametrize("own", [(), (("arxiv", "2501.00004"),)], ids=["url-only", "own-arxiv"])
+def test_alias_check_sees_the_arxiv_id_an_arxiv_doi_link_implies(tmp_path, own):
+    conn = _conn(tmp_path)
+    first = _work(conn, "1", ("arxiv", "2501.00003"))
+    second = _work(conn, "2", ("url", ARXIV_DOI_LINK), *own)
+    assert store.alias_check(conn)["items"] == [_arxiv_item(second, first)]
+
+
+def test_alias_check_lists_every_other_owner_sorted_and_once(tmp_path, capsys):
+    conn = _conn(tmp_path)
+    checked = _work(conn, "checked", ("url", ARXIV_DOI_LINK))
+    # the doi owner gets the larger id, so the order is not the order of the lookups
+    by_arxiv = _work(conn, "arxiv owner", ("arxiv", "2501.00003"))
+    by_doi = _work(conn, "doi owner", ("doi", "10.48550/arxiv.2501.00003"))
+    assert store.alias_check(conn)["items"] == [_arxiv_item(checked, by_arxiv, by_doi)]
+    _, out = _run(capsys, tmp_path / "i.db")
+    assert out.splitlines()[0].split("\t")[-1] == f"{by_arxiv},{by_doi}"
+
+
+def test_alias_check_names_a_work_that_owns_both_ids_once(tmp_path):
+    conn = _conn(tmp_path)
+    checked = _work(conn, "checked", ("url", ARXIV_DOI_LINK))
+    both = _work(conn, "owner", ("doi", "10.48550/arxiv.2501.00003"), ("arxiv", "2501.00003"))
+    assert store.alias_check(conn)["items"] == [_arxiv_item(checked, both)]
+
+
+def test_alias_check_reports_a_work_left_with_a_slashed_doi(tmp_path):
+    conn = _conn(tmp_path)
+    a = _work(conn, "A", ("doi", "10.7777/abc/"), ("url", "https://doi.org/10.7777/abc"))
+    assert store.alias_check(conn)["items"] == [
+        {"work_id": a, "url": "https://doi.org/10.7777/abc", "doi": "10.7777/abc",
+         "status": "second-doi", "other_work_ids": []}]
+
+
+def test_alias_check_text_keeps_a_url_with_a_tab_or_line_break_on_one_line(tmp_path, capsys):
+    conn = _conn(tmp_path)
+    url = "https://www.doi.org/10.6/a\tb\r\nc"
+    a = _work(conn, "A", ("url", url))
+    _, out = _run(capsys, tmp_path / "i.db")
+    assert out == (f"{a}\thttps://www.doi.org/10.6/a b  c\t10.6/a b  c\tnew-doi\t-\n"
+                   "url aliases read: 1; items: 1\n")
+    _, out = _run(capsys, tmp_path / "i.db", "--json")
+    assert json.loads(out)["items"][0]["url"] == url
+
+
+# ---- what a re-import does to an index the old code left ---------------------------------
+
+def _cited_work(conn, key, fields, *aliases):
+    """A work as an earlier import left it: its alias rows and the `cited` event."""
+    wid = _work(conn, key, *aliases)
+    store.add_event(conn, wid, "cited",
+                    {"project": "p", "bibkey": key, "entry_type": "misc", "fields": fields},
+                    "t", "r")
+    conn.commit()
+    return wid
+
+
+def _bib_of(**entries):
+    return "".join("@misc{%s,\n%s}\n" % (key, "".join(
+        "  %s = {%s},\n" % kv for kv in fields.items())) for key, fields in entries.items())
+
+
+def _import(conn, bib):
+    return bibio.import_bib(conn, bib, "p", None, "t", "r2")
+
+
+A_FIELDS = {"title": "A", "doi": DOI}
+B_FIELDS = {"title": "B", "eprint": "2501.00009", "archiveprefix": "arXiv", "url": WWW}
+
+
+def test_reimport_is_refused_when_an_entry_now_names_two_works(tmp_path):
+    conn = _conn(tmp_path)
+    _cited_work(conn, "a", A_FIELDS, ("doi", DOI))
+    _cited_work(conn, "b", B_FIELDS, ("arxiv", "2501.00009"), ("url", WWW))
+    before = _tables(conn)
+    with pytest.raises(store.IdentityConflict):
+        _import(conn, _bib_of(a=A_FIELDS, b=B_FIELDS))
+    assert _tables(conn) == before
+
+
+def test_reimport_moves_a_url_only_bibkey_and_leaves_the_read_event(tmp_path):
+    conn = _conn(tmp_path)
+    b_fields = {"title": "B", "url": WWW}
+    a = _cited_work(conn, "a", A_FIELDS, ("doi", DOI))
+    b = _cited_work(conn, "b", b_fields, ("url", WWW))
+    store.add_event(conn, b, "read", {"depth": "full"}, "t", "r")
+    conn.commit()
+    res = _import(conn, _bib_of(a=A_FIELDS, b=b_fields))
+    assert bibio.current_citations(conn, "p")["b"][0] == a
+    assert any(f"'b' moved from work {b} to work {a}" in w for w in res["warnings"])
+    assert [w for w, in conn.execute("SELECT work_id FROM events WHERE kind='read'")] == [b]
+
+
+def test_reimport_refusal_from_a_doi_field_is_invisible_to_alias_check(tmp_path):
+    conn = _conn(tmp_path)
+    a_fields = {"title": "A", "eprint": "2501.00009", "archiveprefix": "arXiv",
+                "doi": "www.doi.org/10.5555/q"}
+    c_fields = {"title": "C", "doi": "10.5555/q"}
+    _cited_work(conn, "a", a_fields, ("arxiv", "2501.00009"))
+    _cited_work(conn, "c", c_fields, ("doi", "10.5555/q"))
+    assert store.alias_check(conn)["items"] == []
+    before = _tables(conn)
+    with pytest.raises(store.IdentityConflict):
+        _import(conn, _bib_of(a=a_fields, c=c_fields))
+    assert _tables(conn) == before
 
 
 # ---- what an upsert does to such a work ----------------------------------------------
