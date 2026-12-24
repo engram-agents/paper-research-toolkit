@@ -120,7 +120,11 @@ def connect(path) -> sqlite3.Connection:
 
 
 def find_work(conn, raw) -> int | None:
-    """Resolve a work_id (digits) or any alias form to a work_id, or None."""
+    """Resolve a work_id (digits) or any alias form to a work_id, or None.
+
+    The aliases `identity.classify` reads in `raw` are tried first. If none matches, `raw` is
+    tried as a url alias: an older index may hold a link only that way (see `alias_check`).
+    """
     s = str(raw).strip()
     if s.isdigit():
         row = conn.execute("SELECT work_id FROM works WHERE work_id=?", (int(s),)).fetchone()
@@ -130,7 +134,39 @@ def find_work(conn, raw) -> int | None:
                            (scheme, value)).fetchone()
         if row:
             return row[0]
-    return None
+    url = identity.normalize("url", s)
+    return _owner(conn, "url", url) if url else None
+
+
+def alias_check(conn) -> dict:
+    """Url aliases that read as a DOI which the work holding them does not hold. Read-only.
+
+    Returns {"url_aliases": how many were read, "items": [...]}, the items ordered by work_id
+    then url, each {"work_id", "url", "doi", "status", "other_work_id"}. `status` is
+    "other-work" (the work `other_work_id` holds the doi), "second-doi" (no work holds it and
+    this one has a different doi) or "new-doi" (no work holds it and this one has no doi);
+    `other_work_id` is None for the last two.
+    """
+    rows = conn.execute("SELECT work_id, value FROM aliases WHERE scheme='url' "
+                        "ORDER BY work_id, value").fetchall()
+    items = []
+    for work_id, url in rows:
+        doi = dict(identity.classify(url)).get("doi")
+        if doi is None:
+            continue
+        owner = _owner(conn, "doi", doi)
+        if owner == work_id:
+            continue
+        if owner is not None:
+            status = "other-work"
+        elif conn.execute("SELECT 1 FROM aliases WHERE work_id=? AND scheme='doi' LIMIT 1",
+                          (work_id,)).fetchone():
+            status = "second-doi"
+        else:
+            status = "new-doi"
+        items.append({"work_id": work_id, "url": url, "doi": doi, "status": status,
+                      "other_work_id": owner})
+    return {"url_aliases": len(rows), "items": items}
 
 
 def _owner(conn, scheme: str, value: str) -> int | None:

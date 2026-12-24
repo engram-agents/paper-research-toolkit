@@ -158,6 +158,15 @@ def cmd_stats(args, conn):
          "".join(f"\nfunnel[{t}]: {fun(c)}" for t, c in obj["funnel"]["topics"].items()))
 
 
+def cmd_alias_check(args, conn):
+    res = store.alias_check(conn)
+    lines = [f"{i['work_id']}\t{i['url']}\t{i['doi']}\t{i['status']}\t"
+             f"{i['other_work_id'] if i['other_work_id'] is not None else '-'}"
+             for i in res["items"]]
+    lines.append(f"url aliases read: {res['url_aliases']}; items: {len(res['items'])}")
+    _out(args, res, "\n".join(lines))
+
+
 def cmd_fetch(args, conn):
     topics = intake.load_topics(args.topics)
     res = intake.fetch(conn, topics, args.since or intake.default_since(), args.run, args.by,
@@ -272,6 +281,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = mk("manifest", cmd_manifest, help="render a project's evidence manifest")
     s.add_argument("--project", required=True); s.add_argument("--out")
     mk("stats", cmd_stats, help="counts of works, aliases, events, and the funnel")
+    mk("alias-check", cmd_alias_check,
+       help="list url aliases that read as a DOI their work does not hold (read-only)")
     s = mk("fetch", cmd_fetch, help="query OpenAlex and arXiv for each topic and add the results",
            description="Query OpenAlex and arXiv for each topic and add the results. "
            "Exit status: 0 clean; 3 when any source failed or fell short (what was fetched is "
