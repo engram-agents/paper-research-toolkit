@@ -230,6 +230,14 @@ def test_alias_check_sees_the_arxiv_id_an_arxiv_doi_link_implies(tmp_path, own):
     assert store.alias_check(conn)["items"] == [_arxiv_item(second, first)]
 
 
+def test_alias_check_reports_another_owner_even_when_the_work_holds_the_doi(tmp_path):
+    conn = _conn(tmp_path)
+    checked = _work(conn, "checked", ("url", ARXIV_DOI_LINK),
+                    ("doi", "10.48550/arxiv.2501.00003"))
+    other = _work(conn, "arxiv owner", ("arxiv", "2501.00003"))
+    assert store.alias_check(conn)["items"] == [_arxiv_item(checked, other)]
+
+
 def test_alias_check_lists_every_other_owner_sorted_and_once(tmp_path, capsys):
     conn = _conn(tmp_path)
     checked = _work(conn, "checked", ("url", ARXIV_DOI_LINK))
